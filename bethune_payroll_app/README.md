@@ -26,6 +26,7 @@ python3 -m venv .venv
 
 Desktop window instead of the browser: `.venv/bin/python main.py`.
 Windows executable: run `build_windows.bat` on a Windows PC -> `dist\BethunePayroll.exe`.
+Full Windows setup, build steps and known issues: see `../CLAUDE.md`.
 
 ## Where the data lives
 
