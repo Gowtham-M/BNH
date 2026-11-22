@@ -22,13 +22,15 @@ import shutil
 import sys
 import tempfile
 import traceback
-from datetime import datetime
+import threading
+from datetime import date, datetime
 
 from db_adapter import get_adapter
 from employee_import import read_employee_file
 from excel_exporter import export_payout
+from leave_engine import balances as leave_balances, describe, resolve_entry
 from local_store import LocalStore
-from payroll_engine import build_kpis, compute_employee_payroll
+from payroll_engine import DEFAULT_CONFIG, build_kpis, compute_employee_payroll
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(HERE, "ui")
@@ -61,6 +63,86 @@ class Api:
     def __init__(self, store: LocalStore | None = None):
         self.store = store or LocalStore()
         self._window = None
+        self._logs_cache: dict = {}
+        self._logs_lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._synced_key = None          # (.mdb path, mtime) last synced into SQLite
+        self._last_sync: dict = {}
+        self._request = threading.local()  # server.py puts the logged-in user here
+
+    # ------------------------------------------------------------------ #
+    # Logged-in user (Basic Auth in server.py; the desktop window has none)
+    # ------------------------------------------------------------------ #
+    def _user(self) -> str | None:
+        return getattr(self._request, "user", None)
+
+    @_api_safe
+    def list_users(self):
+        return {"users": self.store.list_users(), "me": self._user()}
+
+    @_api_safe
+    def add_user(self, username, password):
+        self.store.set_user(username, password, create=True)
+        return {"added": str(username).strip()}
+
+    @_api_safe
+    def set_password(self, username, password):
+        self.store.set_user(username, password, create=False)
+        return {"updated": str(username).strip()}
+
+    @_api_safe
+    def delete_user(self, username):
+        if self._user() and str(username).lower() == self._user().lower():
+            raise ValueError("You can't delete the user you're logged in as")
+        self.store.delete_user(username)
+        return {"deleted": str(username)}
+
+    # ------------------------------------------------------------------ #
+    # eSSL -> SQLite employee sync (automatic, whenever the .mdb changes)
+    # ------------------------------------------------------------------ #
+    def _mdb_key(self):
+        cfg = self.store.get_config()
+        path = cfg.get("db_path", "")
+        try:
+            return cfg, (path, os.path.getmtime(path))
+        except OSError:
+            return cfg, None
+
+    def _sync_employees(self, force: bool = False) -> dict:
+        """Add new eSSL employees and flag removed ones (see LocalStore.sync_from_essl).
+        Runs once per .mdb change; a failed or demo read changes nothing."""
+        cfg, key = self._mdb_key()
+        if key is None:
+            return {"skipped": True, "reason": "eSSL .mdb not found"}
+        with self._sync_lock:
+            if not force and key == self._synced_key:
+                return self._last_sync
+            adapter = get_adapter(cfg)
+            if getattr(adapter, "is_demo", False):
+                return {"skipped": True, "reason": "eSSL .mdb not found"}
+            try:
+                rows = [{"employee_id": e["employee_code"], "name": e["employee_name"]}
+                        for e in adapter.get_employees()]
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                return {"skipped": True, "reason": f"Could not read eSSL employees: {exc}"}
+            result = self.store.sync_from_essl(rows)
+            result["at"] = datetime.now().isoformat(timespec="seconds")
+            result["in_essl"] = len(rows)
+            self._synced_key, self._last_sync = key, result
+            return result
+
+    def _last_punch(self) -> datetime | None:
+        """Latest punch in the .mdb (this month, else up to 2 months back)."""
+        today = date.today()
+        y, m = today.year, today.month
+        for _ in range(3):
+            latest = max((p for plist in self._punches(m, y).values() for p in plist
+                          if p.date() <= today), default=None)
+            if latest:
+                return latest
+            y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+        return None
 
     def set_window(self, window):
         self._window = window
@@ -74,13 +156,34 @@ class Api:
         adapter = get_adapter(cfg)
         status = adapter.test_connection()
         now = datetime.now()
+        demo = getattr(adapter, "is_demo", False)
+        sync = {} if demo else self._sync_employees()
+        last = None if demo or not status.get("ok") else self._last_punch()
+        _, key = self._mdb_key()
         status.update({
-            "demo": getattr(adapter, "is_demo", False),
+            "user": self._user(),
+            "default_password": bool(self._user()) and self.store.verify_user("admin", "admin") is not None,
+            "last_punch": last.isoformat(timespec="minutes") if last else None,
+            "days_since_punch": (date.today() - last.date()).days if last else None,
+            "mdb_modified": datetime.fromtimestamp(key[1]).isoformat(timespec="minutes") if key else None,
+            "sync": sync,
+            "demo": demo,
             "employees": len(self.store.list_employees()),
             "store_path": self.store.path,
             "current_month": now.month, "current_year": now.year,
         })
         return status
+
+    @_api_safe
+    def get_mdb_stamp(self):
+        """Cheap change check for live updates: the .mdb's modified time + size
+        (no database read). Changes whenever eTimeTrackLite saves new punches."""
+        path = self.store.get_config().get("db_path", "")
+        try:
+            st = os.stat(path)
+            return f"{st.st_mtime_ns}:{st.st_size}"
+        except OSError:
+            return None
 
     @_api_safe
     def get_config(self):
@@ -89,6 +192,11 @@ class Api:
     @_api_safe
     def save_config(self, cfg):
         return self.store.save_config(cfg or {})
+
+    @_api_safe
+    def get_default_config(self):
+        """Factory defaults for the policy (not saved until the user clicks Save)."""
+        return {k: v for k, v in DEFAULT_CONFIG.items() if k not in ("db_path", "db_password")}
 
     @_api_safe
     def test_connection(self, path=None, password=None):
@@ -106,22 +214,26 @@ class Api:
     # ------------------------------------------------------------------ #
     @_api_safe
     def list_employees(self):
+        self._sync_employees()
         return self.store.list_employees()
 
     @_api_safe
+    def sync_employees(self):
+        """Re-read the eSSL employee list now (Refresh Data)."""
+        return self._sync_employees(force=True)
+
+    @_api_safe
     def add_employee(self, emp):
-        emp = emp or {}
-        return self.store.add_employee(emp.get("employee_id"), emp.get("name"), emp.get("salary"))
+        return self.store.add_employee(emp or {})
 
     @_api_safe
     def update_employee(self, original_id, emp):
-        emp = emp or {}
-        return self.store.update_employee(
-            original_id, emp.get("employee_id"), emp.get("name"), emp.get("salary"))
+        return self.store.update_employee(original_id, emp or {})
 
     @_api_safe
     def delete_employee(self, employee_id):
-        self.store.delete_employee(employee_id)
+        # only staff already removed in eSSL; anyone else would come straight back on sync
+        self.store.delete_employee(employee_id, only_removed=True)
         return {"deleted": str(employee_id)}
 
     @_api_safe
@@ -140,13 +252,14 @@ class Api:
 
     @_api_safe
     def save_employees(self, changes):
-        """Save inline edits. changes: [{original_id, employee_id, name, salary}].
-        Each row is saved on its own so one bad row doesn't block the rest."""
+        """Save inline edits. changes: [{original_id, employee_id, name, salary,
+        bank_account, pf, esi, ptax}]. Each row is saved on its own so one bad
+        row doesn't block the rest."""
         saved, errors = 0, []
         for c in changes or []:
             try:
-                self.store.update_employee(c.get("original_id"), c.get("employee_id"),
-                                           c.get("name"), c.get("salary"))
+                self.store.update_employee(c.get("original_id"),
+                                           {k: v for k, v in c.items() if k != "original_id"})
                 saved += 1
             except ValueError as exc:
                 errors.append({"original_id": c.get("original_id"), "error": str(exc)})
@@ -184,19 +297,53 @@ class Api:
                 cutoff_day = ndays
         return max(1, min(int(cutoff_day), ndays)), ndays
 
-    def _compute(self, month, year, cutoff_day):
+    def _punches(self, month, year) -> dict[str, list]:
+        """{normalised employee id: [punch datetimes]} for one month.
+        Cached until the .mdb file changes, because every read copies the
+        whole (200+ MB) database first."""
         cfg = self.store.get_config()
-        logs = get_adapter(cfg).get_device_logs(month, year)
-        punches_by_id: dict[str, list] = {}
-        for uid, plist in logs.items():
-            punches_by_id.setdefault(_punch_key(uid), []).extend(plist)
+        path = cfg.get("db_path", "")
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = None
+        key = (path, mtime, int(month), int(year))
+        with self._logs_lock:
+            if key not in self._logs_cache:
+                logs = get_adapter(cfg).get_device_logs(int(month), int(year))
+                by_id: dict[str, list] = {}
+                for uid, plist in logs.items():
+                    by_id.setdefault(_punch_key(uid), []).extend(plist)
+                if len(self._logs_cache) > 24:
+                    self._logs_cache.clear()
+                self._logs_cache[key] = by_id
+            return self._logs_cache[key]
+
+    def _overrides_by_employee(self) -> dict[str, dict[str, dict]]:
+        out: dict[str, dict[str, dict]] = {}
+        for e in self.store.list_leave_entries():
+            out.setdefault(e["employee_id"], {})[e["date"]] = e
+        return out
+
+    def _compute(self, month, year, cutoff_day):
+        self._sync_employees()
+        cfg = self.store.get_config()
+        punches_by_id = self._punches(month, year)
         waivers = self.store.get_waivers()
+        overrides = self._overrides_by_employee()
+        prefix = f"{int(year)}-{int(month):02d}-"
         results = []
         for emp in self.store.list_employees():
+            # staff removed in eSSL only appear for months they still have punches/entries in
+            if emp.get("essl_status") == "removed" \
+                    and not punches_by_id.get(_punch_key(emp["employee_id"])) \
+                    and not any(k.startswith(prefix) for k in overrides.get(emp["employee_id"], {})):
+                continue
             results.append(compute_employee_payroll(
                 emp, punches_by_id.get(_punch_key(emp["employee_id"]), []),
                 cfg, month, year, cutoff_day,
                 waived_dates=waivers.get(emp["employee_id"], set()),
+                overrides=overrides.get(emp["employee_id"], {}),
             ))
         return results, cfg
 
@@ -205,11 +352,14 @@ class Api:
         month, year = int(month), int(year)
         cutoff_day, ndays = self._cutoff(month, year, cutoff_day)
         results, _ = self._compute(month, year, cutoff_day)
+        removed = {e["employee_id"] for e in self.store.list_employees()
+                   if e.get("essl_status") == "removed"}
         return {
-            "rows": [r.to_summary() for r in results],
+            "rows": [{**r.to_summary(), "removed": r.employee_id in removed} for r in results],
             "kpis": build_kpis(results),
             "month": month, "year": year,
             "cutoff_day": cutoff_day, "days_in_month": ndays,
+            "locked": self.store.is_locked(year, month),
         }
 
     @_api_safe
@@ -224,6 +374,7 @@ class Api:
 
     @_api_safe
     def set_waiver(self, employee_id, duty_date, waived):
+        self._check_unlocked(str(duty_date))
         self.store.set_waiver(str(employee_id), str(duty_date), bool(waived))
         return {"employee_id": employee_id, "duty_date": duty_date, "waived": bool(waived)}
 
@@ -239,6 +390,113 @@ class Api:
                       {r.employee_id: r.daily_rows() for r in results}, cfg,
                       ORG_NAME, cutoff_day)
         return {"path": path}
+
+    # ------------------------------------------------------------------ #
+    # Leave: EL / ML / Comp-Off day entries (admin overrides)
+    # ------------------------------------------------------------------ #
+    def _check_unlocked(self, iso_date: str):
+        d = date.fromisoformat(iso_date)
+        if self.store.is_locked(d.year, d.month):
+            raise ValueError(f"{d:%B %Y} payroll is locked (already paid). "
+                             "Unlock the month in Attendance & Payroll to change it.")
+
+    def _emp(self, employee_id) -> dict:
+        eid = str(employee_id)
+        for e in self.store.list_employees():
+            if e["employee_id"] == eid:
+                return e
+        raise ValueError(f"Employee ID {eid} not found")
+
+    @staticmethod
+    def _label(e: dict) -> dict:
+        return {**e, "label": describe(e)}
+
+    @_api_safe
+    def get_leave_summary(self, employee_id, year=None):
+        """Balances (as of this month for the current year, else year-end) + entries."""
+        emp = self._emp(employee_id)
+        now = datetime.now()
+        year = int(year or now.year)
+        upto = now.month if year == now.year else 12
+        entries = self.store.list_leave_entries(emp["employee_id"])
+        cfg = self.store.get_config()
+        return {
+            "employee": emp, "year": year,
+            "balances": leave_balances(entries, year, upto, cfg),
+            "entries": [self._label(e) for e in entries if e["date"][:4] == str(year)],
+            "locks": [f"{l['year']}-{l['month']:02d}" for l in self.store.list_locks()],
+            "quota": {"el": cfg["el_quota"], "el_period": cfg["el_quota_period"],
+                      "ml": cfg["ml_quota"], "ml_period": cfg["ml_quota_period"]},
+        }
+
+    @_api_safe
+    def get_day_info(self, employee_id, iso_date):
+        """Punches recorded on that date, the existing entry (if any), lock state
+        and the balances available for that date."""
+        emp = self._emp(employee_id)
+        d = date.fromisoformat(iso_date)
+        punches = [p for p in self._punches(d.month, d.year).get(_punch_key(emp["employee_id"]), [])
+                   if p.date() == d]
+        entries = self.store.list_leave_entries(emp["employee_id"])
+        existing = next((e for e in entries if e["date"] == iso_date), None)
+        cfg = self.store.get_config()
+        return {
+            "date": iso_date,
+            "punches": [p.strftime("%H:%M:%S") for p in sorted(punches)],
+            "entry": self._label(existing) if existing else None,
+            "locked": self.store.is_locked(d.year, d.month),
+            "balances": leave_balances(entries, d.year, d.month, cfg),
+        }
+
+    @_api_safe
+    def save_leave_entry(self, entry):
+        entry = dict(entry or {})
+        emp = self._emp(entry.get("employee_id"))
+        entry["employee_id"] = emp["employee_id"]
+        iso = str(entry.get("date") or "")
+        try:
+            date.fromisoformat(iso)
+        except ValueError:
+            raise ValueError("Pick a date") from None
+        self._check_unlocked(iso)
+        existing = self.store.list_leave_entries(emp["employee_id"])
+        resolved, warnings = resolve_entry(entry, existing, self.store.get_config())
+        self.store.save_leave_entry(resolved)
+        return {"entry": self._label(resolved), "warnings": warnings}
+
+    @_api_safe
+    def delete_leave_entry(self, employee_id, iso_date):
+        self._check_unlocked(str(iso_date))
+        if not self.store.delete_leave_entry(str(employee_id), str(iso_date)):
+            raise ValueError("No entry on that date")
+        return {"deleted": str(iso_date)}
+
+    @_api_safe
+    def get_leave_balances(self, year=None):
+        """Allocated / used / remaining EL, ML, Comp-Off for every employee."""
+        now = datetime.now()
+        year = int(year or now.year)
+        upto = now.month if year == now.year else 12
+        cfg = self.store.get_config()
+        by_emp: dict[str, list] = {}
+        for e in self.store.list_leave_entries():
+            by_emp.setdefault(e["employee_id"], []).append(e)
+        return {"year": year, "rows": [
+            {"employee_id": emp["employee_id"], "name": emp["name"],
+             **leave_balances(by_emp.get(emp["employee_id"], []), year, upto, cfg)}
+            for emp in self.store.list_employees()]}
+
+    @_api_safe
+    def list_locks(self):
+        return self.store.list_locks()
+
+    @_api_safe
+    def set_lock(self, year, month, locked):
+        year, month = int(year), int(month)
+        if not (1 <= month <= 12) or not (2000 <= year <= 2100):
+            raise ValueError(f"Invalid month {month}/{year}")
+        self.store.set_lock(year, month, bool(locked))
+        return {"year": int(year), "month": int(month), "locked": bool(locked)}
 
     # ------------------------------------------------------------------ #
     # File dialogs (desktop mode; server.py overrides these for the browser)

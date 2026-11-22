@@ -24,10 +24,12 @@ Leaves = working days in the period with no punch
     leaves 5 .. 7        -> leaves x Rs 200
     leaves  > 7          -> leaves x (salary / 30)
 
-  Late penalty:
+  Late deduction:
     every 3 late days    -> Rs 50     i.e. floor(late_days / 3) x 50
 
-  Net salary = Salary - Leave deduction - Late penalty   (never below 0)
+  NET AMOUNT = Salary - PF - ESI - P TAX - Attendance deduction - Late deduction
+               (never below 0; PF/ESI/P TAX are per-employee amounts from the
+               Employees table; advances are entered by hand in the Excel export)
 """
 
 from __future__ import annotations
@@ -69,6 +71,13 @@ DEFAULT_CONFIG = {
     # Late penalty
     "late_block_days": 3,        # every 3 late days ...
     "late_block_penalty": 50,    #   ... Rs 50
+
+    # Leave quotas (EL / ML), leave year = calendar year
+    "el_quota": 12,              # Earned Leave days ...
+    "el_quota_period": "annual", #   ... per "annual" (granted 1 Jan) or "monthly" (accrues)
+    "ml_quota": 12,              # Medical Leave days ...
+    "ml_quota_period": "annual",
+    "lop_divisor": 30,           # 1 day Loss of Pay = salary / 30
 }
 
 
@@ -110,8 +119,11 @@ class DaySession:
     late_minutes: int = 0
     is_late: bool = False
     waived: bool = False           # management "Excuse / Waive"
+    override: str | None = None    # admin day entry label (replaces biometric rules)
 
     def status(self) -> str:
+        if self.override:
+            return self.override
         if self.waived:
             return "Excused"
         return "Late" if self.is_late else "On Time"
@@ -123,8 +135,9 @@ class DaySession:
             "check_in": _fmt_time(self.check_in),
             "check_out": _fmt_time(self.check_out),
             "late_minutes": self.late_minutes,
-            "is_late": bool(self.is_late and not self.waived),
+            "is_late": bool(self.is_late and not self.waived and not self.override),
             "waived": self.waived,
+            "override": self.override,
             "status": self.status(),
         }
 
@@ -134,22 +147,38 @@ class EmployeePayroll:
     employee_id: str
     name: str
     salary: float
-    present_days: int
+    present_days: int              # ATTENDANCE
     leaves: int
     late_count: int
     waived_days: int
     leave_rate: float              # Rs per leave day under the slab that applied
-    leave_deduction: float
-    late_penalty: float
-    total_deduction: float
-    net_salary: float
+    attendance_deduction: float    # leave slabs + Loss of Pay
+    late_deduction: float          # every N late days -> Rs X
+    leave_slab_deduction: float    # biometric leaves x slab rate
+    lop_days: float                # from admin entries (Absent / Sick without ML / ...)
+    lop_deduction: float           # lop_days x salary / lop_divisor
+    override_days: int             # days decided by an admin entry
+    pf: float                      # from the Employees table
+    esi: float
+    ptax: float
+    total_deduction: float         # pf + esi + ptax + attendance + late
+    net_amount: float              # salary - total_deduction (advance is manual, in Excel)
     sessions: list[DaySession] = field(default_factory=list)
+    override_labels: dict = field(default_factory=dict)   # iso date -> label
 
     def to_summary(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if k != "sessions"}
+        return {k: v for k, v in asdict(self).items() if k not in ("sessions", "override_labels")}
 
     def daily_rows(self) -> list[dict]:
-        return [s.to_row() for s in sorted(self.sessions, key=lambda s: s.duty_date)]
+        rows = [s.to_row() for s in self.sessions]
+        # admin-entry days with no punch still get a row
+        seen = {r["date"] for r in rows}
+        for iso, label in self.override_labels.items():
+            if iso not in seen:
+                rows.append({"date": iso, "shift": "—", "check_in": "", "check_out": "",
+                             "late_minutes": 0, "is_late": False, "waived": False,
+                             "override": label, "status": label})
+        return sorted(rows, key=lambda r: r["date"])
 
 
 # --------------------------------------------------------------------------- #
@@ -243,43 +272,70 @@ def compute_employee_payroll(
     year: int,
     cutoff_day: int,
     waived_dates: set[str] | None = None,
+    overrides: dict[str, dict] | None = None,
 ) -> EmployeePayroll:
     """
-    employee: {employee_id, name, salary}
-    punches:  this employee's raw punch datetimes (any range; filtered here)
-    Period:   day 1 .. cutoff_day of month/year.
+    employee:  {employee_id, name, salary, pf, esi, ptax}
+    punches:   this employee's raw punch datetimes (any range; filtered here)
+    overrides: admin day entries {iso_date: entry} (see leave_engine.py)
+    Period:    day 1 .. cutoff_day of month/year.
+
+    Override priority: a day with an admin entry is decided ONLY by that entry
+    (its LOP, if any). It is removed from the biometric leave count and its
+    late punch is ignored, so nothing is charged twice. All other days use the
+    biometric rules as before.
     """
+    from leave_engine import describe   # local import keeps the engines independent
+
     waived_dates = waived_dates or set()
+    overrides = overrides or {}
     salary = float(employee.get("salary") or 0)
     start, cutoff = date(year, month, 1), date(year, month, cutoff_day)
+
+    # admin entries inside the period
+    period_overrides = {iso: e for iso, e in overrides.items()
+                        if start <= date.fromisoformat(iso) <= cutoff}
+    override_dates = {date.fromisoformat(iso) for iso in period_overrides}
 
     month_punches = [p for p in punches if start <= p.date() <= cutoff]
     sessions = detect_sessions(month_punches, cfg)
     for s in sessions:
-        if s.duty_date.isoformat() in waived_dates:
+        iso = s.duty_date.isoformat()
+        if iso in waived_dates:
             s.waived = True
+        if iso in period_overrides:
+            s.override = describe(period_overrides[iso])
 
-    present_dates = {s.duty_date for s in sessions}
-    present_days = len(present_dates)
-    late_count = sum(1 for s in sessions if s.is_late and not s.waived)
+    present_days = len({s.duty_date for s in sessions})            # ATTENDANCE (raw punches)
+    bio_sessions = [s for s in sessions if s.duty_date not in override_dates]
+    bio_present = {s.duty_date for s in bio_sessions}
+    late_count = sum(1 for s in bio_sessions if s.is_late and not s.waived)
 
-    # waived days with no punch = excused absences
+    # waived days with no punch (and no admin entry) = excused absences
     waived_absent = 0
     for iso in waived_dates:
         try:
             d = date.fromisoformat(iso)
         except ValueError:
             continue
-        if start <= d <= cutoff and d not in present_dates:
+        if start <= d <= cutoff and d not in bio_present and d not in override_dates:
             waived_absent += 1
 
+    # biometric leaves are counted only over days WITHOUT an admin entry
     weekly_offs = (cutoff_day // 7) * int(cfg.get("paid_weekly_offs", 0) or 0)
-    leaves = max(0, cutoff_day - present_days - weekly_offs - waived_absent)
+    bio_days = cutoff_day - len(override_dates)
+    leaves = max(0, bio_days - len(bio_present) - weekly_offs - waived_absent)
 
     rate = leave_rate(leaves, salary, cfg)
-    leave_ded = round(leaves * rate, 2)
-    late_pen = round(late_penalty(late_count, cfg), 2)
-    total = round(leave_ded + late_pen, 2)
+    slab_ded = round(leaves * rate, 2)
+    lop_days = round(sum(float(e.get("lop") or 0) for e in period_overrides.values()), 2)
+    lop_ded = round(lop_days * salary / float(cfg.get("lop_divisor") or 30), 2)
+    att_ded = round(slab_ded + lop_ded, 2)
+    late_ded = round(late_penalty(late_count, cfg), 2)
+    pf = float(employee.get("pf") or 0)
+    esi = float(employee.get("esi") or 0)
+    ptax = float(employee.get("ptax") or 0)
+    total = round(pf + esi + ptax + att_ded + late_ded, 2)
     net = max(0.0, round(salary - total, 2))
 
     return EmployeePayroll(
@@ -291,21 +347,26 @@ def compute_employee_payroll(
         late_count=late_count,
         waived_days=waived_absent,
         leave_rate=round(rate, 2),
-        leave_deduction=leave_ded,
-        late_penalty=late_pen,
+        attendance_deduction=att_ded,
+        late_deduction=late_ded,
+        leave_slab_deduction=slab_ded,
+        lop_days=lop_days,
+        lop_deduction=lop_ded,
+        override_days=len(override_dates),
+        pf=pf, esi=esi, ptax=ptax,
         total_deduction=total,
-        net_salary=net,
+        net_amount=net,
         sessions=sessions,
+        override_labels={iso: describe(e) for iso, e in period_overrides.items()},
     )
 
 
 def build_kpis(rows: list[EmployeePayroll]) -> dict:
     return {
         "total_staff": len(rows),
-        "staff_with_penalties": sum(1 for r in rows if r.total_deduction > 0),
         "total_salary": round(sum(r.salary for r in rows), 2),
         "total_deductions": round(sum(r.total_deduction for r in rows), 2),
-        "net_total_payable": round(sum(r.net_salary for r in rows), 2),
+        "net_total_payable": round(sum(r.net_amount for r in rows), 2),
     }
 
 
@@ -338,10 +399,27 @@ if __name__ == "__main__":
     assert s.shift == "Morning" and not s.is_late
 
     # full month: 10 days elapsed, punched 6 days, 3 of them late
-    emp = {"employee_id": "53", "name": "Test", "salary": 30000}
+    emp = {"employee_id": "53", "name": "Test", "salary": 30000, "pf": 1800, "esi": 0, "ptax": 200}
     punches = [D(10, 0, d) for d in (1, 2, 3)] + [D(9, 0, d) for d in (4, 5, 6)]
     pr = compute_employee_payroll(emp, punches, cfg, 11, 2026, 10)
     # elapsed 10, present 6, weekly offs 1 -> leaves 3 -> 3 x 100 = 300; 3 lates -> 50
-    assert pr.leaves == 3 and pr.leave_deduction == 300, pr
-    assert pr.late_penalty == 50 and pr.net_salary == 29650, pr
+    assert pr.leaves == 3 and pr.attendance_deduction == 300, pr
+    assert pr.late_deduction == 50, pr
+    # net = 30000 - 1800 pf - 0 esi - 200 ptax - 300 - 50
+    assert pr.net_amount == 27650, pr
+    # --- admin overrides: priority + no double penalty ---
+    # punches days 1-6, days 1-3 late; admin: day 2 Absent (punched!), day 8 Sick (no punch)
+    ov = {"2026-11-02": {"date": "2026-11-02", "status": "absent", "lop": 1.0, "charge": "LOP"},
+          "2026-11-08": {"date": "2026-11-08", "status": "sick", "ml_used": 1.0, "lop": 0.0, "charge": "ML"}}
+    emp2 = {"employee_id": "9", "name": "T", "salary": 30000}
+    pr = compute_employee_payroll(emp2, punches, cfg, 11, 2026, 10, overrides=ov)
+    # bio days = 10 - 2 override days = 8; bio present = days 1,3,4,5,6 = 5; weekly off 1
+    #   -> leaves 2 x 100 = 200 ; late days only 1 and 3 (day 2 ignored) -> 0 penalty
+    # LOP 1 day = 30000/30 = 1000 -> attendance deduction 1200
+    assert pr.leaves == 2 and pr.leave_slab_deduction == 200, pr
+    assert pr.late_count == 2 and pr.late_deduction == 0, pr
+    assert pr.lop_days == 1 and pr.lop_deduction == 1000 and pr.attendance_deduction == 1200, pr
+    rows = {r["date"]: r for r in pr.daily_rows()}
+    assert rows["2026-11-02"]["status"] == "Absent (LOP)" and not rows["2026-11-02"]["is_late"]
+    assert rows["2026-11-08"]["status"] == "Sick (ML)" and rows["2026-11-08"]["shift"] == "—"
     print("payroll_engine self-test OK:", pr.to_summary())

@@ -21,7 +21,14 @@ _ALIASES = {
                     "employee no", "emp no", "id", "code", "device id", "staff id"],
     "name": ["name", "employee name", "staff name", "emp name"],
     "salary": ["salary", "monthly salary", "gross salary", "gross", "basic salary"],
+    # optional columns
+    "bank_account": ["bank account", "account no", "account number", "a/c no",
+                     "ac no", "bank account no", "account"],
+    "pf": ["pf", "epf"],
+    "esi": ["esi"],
+    "ptax": ["p tax", "ptax", "professional tax", "pt"],
 }
+_REQUIRED = ("employee_id", "name", "salary")
 
 
 def _norm(v) -> str:
@@ -44,16 +51,17 @@ def _rows_to_records(rows: list[list]) -> tuple[list[dict], int] | None:
     """Locate the header and turn the rows below it into records."""
     for h, row in enumerate(rows[:10]):
         cols = _find_columns(row)
-        if len(cols) == 3:
+        if all(f in cols for f in _REQUIRED):
             out = []
             for i, r in enumerate(rows[h + 1:], start=h + 2):   # 1-based sheet row
                 get = lambda f: r[cols[f]] if cols[f] < len(r) else None  # noqa: E731
-                eid, name, sal = get("employee_id"), get("name"), get("salary")
-                if all(v in (None, "") for v in (eid, name, sal)):
+                if all(get(f) in (None, "") for f in _REQUIRED):
                     continue                                    # blank line
-                if _norm(name) in ("total", "grand total"):
+                if _norm(get("name")) in ("total", "grand total"):
                     continue
-                out.append({"employee_id": eid, "name": name, "salary": sal, "_row": i})
+                rec = {f: get(f) for f in cols}                 # only columns present
+                rec["_row"] = i
+                out.append(rec)
             return out, h + 1
     return None
 

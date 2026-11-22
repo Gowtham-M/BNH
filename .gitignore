@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Build output
+build/
+dist/
+*.spec
+
+# Real data: never commit
+bethune_payroll_app/exports/
+*.mdb
+*.accdb
+*.ldb
+*.sqlite
+*.xlsx
+
+# OS
+.DS_Store
+bethune_payroll_app/BNH_mdb_viewer.html

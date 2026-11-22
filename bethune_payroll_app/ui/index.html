@@ -17,17 +17,30 @@
       </div>
     </div>
     <div class="header-right">
+      <div id="lastPunch" class="last-punch hidden" tabindex="0">
+        <span class="lp-icon">🕘</span>
+        <div class="lp-text"><span class="lp-label">Last punch synced</span><b id="lastPunchTime">—</b></div>
+        <span id="lastPunchAge" class="lp-age"></span>
+        <span class="lp-info" aria-label="How to sync">i</span>
+        <div class="lp-pop">
+          <b>Sync the device before calculating</b><br>
+          Open <b>eTimeTrackLite</b> → download logs from the biometric device. This app
+          notices the new data within about half a minute and updates by itself. This time is
+          the latest punch in the eSSL database, so it moves forward every time eSSL syncs.
+          <div id="lastPunchFile" class="muted-note"></div>
+        </div>
+      </div>
       <div id="syncBadge" class="sync-badge sync-unknown">
         <span class="dot"></span><span id="syncText">Checking eSSL DB…</span>
       </div>
-      <button id="refreshBtn" class="btn btn-primary">↻ Refresh Data</button>
+      <div id="userChip" class="user-chip hidden" title="Logged-in user"><span class="user-avatar" id="userAvatar"></span><span id="userName"></span></div>
     </div>
   </header>
 
   <nav class="tabs">
     <button class="tab active" data-tab="employees">Employees &amp; Salaries</button>
-    <button class="tab" data-tab="attendance">Attendance &amp; Deductions</button>
-    <button class="tab" data-tab="policy">Policy Configuration</button>
+    <button class="tab" data-tab="attendance">Attendance &amp; Payroll</button>
+    <button class="tab" data-tab="policy">Policy &amp; Leaves</button>
   </nav>
 
   <main class="content">
@@ -37,16 +50,14 @@
       <div class="toolbar">
         <input id="empSearch" class="input" type="text" placeholder="Search by ID or name…" />
         <div class="toolbar-spacer"></div>
-        <button id="esslImportBtn" class="btn btn-accent">⇩ Import from eSSL</button>
-        <input id="importFile" type="file" accept=".xlsx,.xlsm,.csv" hidden />
-        <button id="importBtn" class="btn">⬆ Import from Excel</button>
-        <button id="addEmpBtn" class="btn">＋ Add Employee</button>
+        <span id="empSyncNote" class="muted-note">Employees come from eSSL automatically — add or remove staff in eTimeTrackLite.</span>
         <button id="saveEmpBtn" class="btn btn-primary" disabled>Save Changes</button>
       </div>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
-            <tr><th>Employee ID</th><th>Name</th><th class="num">Salary (₹)</th><th class="num">Actions</th></tr>
+            <tr><th>Employee ID</th><th>Name</th><th class="num">Salary <span class="req">*</span></th>
+              <th>Bank Account</th><th class="num">PF</th><th class="num">ESI</th><th class="num">P TAX</th><th>eSSL</th></tr>
           </thead>
           <tbody id="empTableBody"></tbody>
         </table>
@@ -54,17 +65,21 @@
       <p id="empHint" class="muted-note"></p>
     </section>
 
-    <!-- ============ TAB 2: ATTENDANCE & DEDUCTIONS ============ -->
+    <!-- ============ TAB 2: ATTENDANCE & PAYROLL ============ -->
     <section id="tab-attendance" class="tab-panel">
       <div class="toolbar">
-        <label class="field">Month <select id="monthPicker" class="input"></select></label>
-        <label class="field">Year <select id="yearPicker" class="input"></select></label>
-        <label class="field">Up to day <input id="cutoffPicker" class="input input-sm" type="number" min="1" max="31" /></label>
+        <input id="attSearch" class="input" type="text" placeholder="Search by ID or name…" />
+        <div class="period" title="Payroll is calculated from the 1st of the month up to this date">
+          <button id="prevMonth" class="period-arrow" type="button" aria-label="Previous month">‹</button>
+          <label class="period-label">Up to <input id="uptoDate" class="period-input" type="date" /></label>
+          <button id="nextMonth" class="period-arrow" type="button" aria-label="Next month">›</button>
+        </div>
+        <button id="exportXlsxBtn" class="btn btn-accent" title="Download the salary sheet for the period shown">⬇ Download Excel</button>
         <div class="toolbar-spacer"></div>
         <div class="filter-pills" id="statusPills">
           <button class="pill active" data-filter="all">All Staff</button>
           <button class="pill pill-red" data-filter="deducted">With Deductions</button>
-          <button class="pill pill-amber" data-filter="late">Late Penalty</button>
+          <button class="pill pill-amber" data-filter="late">Late Deduction</button>
           <button class="pill pill-green" data-filter="clean">No Deductions</button>
         </div>
       </div>
@@ -76,20 +91,15 @@
         <div class="kpi-card kpi-highlight"><span class="kpi-label">Net Payable</span><span id="kpiNet" class="kpi-value">–</span></div>
       </div>
 
-      <div class="toolbar toolbar-sub">
-        <span id="attMeta" class="muted-note"></span>
-        <div class="toolbar-spacer"></div>
-        <button id="exportXlsxBtn" class="btn btn-accent">⬇ Download Salary Sheet (.xlsx)</button>
-      </div>
-
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
-              <th>Sl.No</th><th>Employee ID</th><th>Name</th><th class="num">Salary</th>
-              <th class="num">Present</th><th class="num">Leaves</th><th class="num">Late Days</th>
-              <th class="num">Leave Deduction</th><th class="num">Late Penalty</th>
-              <th class="num">Total Deduction</th><th class="num">Net Salary</th>
+              <th>Employee ID</th><th>Name</th><th class="num">ATTENDANCE</th>
+              <th class="num">ADV</th><th class="num">ADV DEDUCTION</th><th class="num">ADV BALANCE</th>
+              <th class="num">PF</th><th class="num">ESI</th><th class="num">P TAX</th>
+              <th class="num">ATTENDANCE DEDUCTION</th><th class="num">LATE DEDUCTION</th>
+              <th class="num">NET AMOUNT</th><th class="act-col" title="Mark leave or absence"></th>
             </tr>
           </thead>
           <tbody id="attTableBody"></tbody>
@@ -100,72 +110,162 @@
 
     <!-- ============ TAB 3: POLICY CONFIGURATION ============ -->
     <section id="tab-policy" class="tab-panel">
-      <div class="policy-grid">
-
-        <div class="card">
-          <h3>Shift Timings</h3>
-          <label class="form-row">Morning Shift Entry <input id="morningEntry" class="input" type="time" /></label>
-          <label class="form-row">Evening Shift Entry <input id="eveningEntry" class="input" type="time" /></label>
-          <label class="form-row">Grace Period (minutes)
-            <input id="graceMinutes" class="input" type="number" min="0" />
-          </label>
-          <p class="muted-note">A punch after the entry time + grace counts as a late day.</p>
-        </div>
-
-        <div class="card">
-          <h3>Leave Deduction</h3>
-          <div class="slab-row">Up to <input id="t1Max" class="input input-xs" type="number" min="0" /> leaves:
-            ₹<input id="t1Rate" class="input input-xs" type="number" min="0" /> per day</div>
-          <div class="slab-row">Up to <input id="t2Max" class="input input-xs" type="number" min="0" /> leaves:
-            ₹<input id="t2Rate" class="input input-xs" type="number" min="0" /> per day</div>
-          <div class="slab-row">More than that: salary ÷ <input id="t3Div" class="input input-xs" type="number" min="1" /> per day</div>
-          <label class="form-row" style="margin-top:12px">Paid weekly offs (per 7 days, not counted as leave)
-            <input id="weeklyOffs" class="input" type="number" min="0" />
-          </label>
-          <p class="muted-note">The slab is chosen by the month's total leaves and applies to every leave day.</p>
-        </div>
-
-        <div class="card">
-          <h3>Late Penalty</h3>
-          <div class="slab-row">Every <input id="lateBlock" class="input input-xs" type="number" min="1" /> late days:
-            ₹<input id="latePenalty" class="input input-xs" type="number" min="0" /></div>
-          <h3 style="margin-top:22px">eSSL Database</h3>
-          <label class="form-row">.mdb file path
-            <div class="path-row">
-              <input id="dbPath" class="input" type="text" />
-              <button id="pickMdbBtn" class="btn btn-sm">Browse…</button>
-            </div>
-          </label>
-          <label class="form-row">DB password (optional) <input id="dbPassword" class="input" type="password" /></label>
-          <button id="testConnBtn" class="btn">Test Connection</button>
-          <div id="connResult" class="conn-result"></div>
-        </div>
+      <div class="policy-top">
+      <div class="card policy-card">
+        <h3>Attendance Policy</h3>
+        <ol class="policy-list" type="a">
+          <li>Morning shift entry <input id="morningEntry" class="input input-time" type="time" /></li>
+          <li>Evening shift entry <input id="eveningEntry" class="input input-time" type="time" /></li>
+          <li><input id="t1Max" class="input input-xs" type="number" min="0" /> leaves —
+              ₹<input id="t1Rate" class="input input-xs" type="number" min="0" /> per day</li>
+          <li><input id="t2Max" class="input input-xs" type="number" min="0" /> leaves —
+              ₹<input id="t2Rate" class="input input-xs" type="number" min="0" /> per day</li>
+          <li>&gt; <span id="t2MaxEcho">7</span> leaves — salary ÷
+              <input id="t3Div" class="input input-xs" type="number" min="1" /> per day</li>
+          <li>For every <input id="lateBlock" class="input input-xs" type="number" min="1" /> days late —
+              ₹<input id="latePenalty" class="input input-xs" type="number" min="0" /> penalty</li>
+        </ol>
       </div>
+
+      <div class="card policy-card">
+        <h3>Leave Quotas</h3>
+        <div class="slab-row">Earned Leave (EL):
+          <input id="elQuota" class="input input-xs" type="number" min="0" step="0.5" /> days per
+          <select id="elPeriod" class="input input-sel"><option value="annual">year</option><option value="monthly">month</option></select></div>
+        <div class="slab-row">Medical Leave (ML):
+          <input id="mlQuota" class="input input-xs" type="number" min="0" step="0.5" /> days per
+          <select id="mlPeriod" class="input input-sel"><option value="annual">year</option><option value="monthly">month</option></select></div>
+        <div class="slab-row">Loss of Pay (LOP): salary ÷
+          <input id="lopDivisor" class="input input-xs" type="number" min="1" /> per LOP day</div>
+        <p class="muted-note">Leave year = Jan–Dec. "Per month" quotas build up each month. When EL or ML is
+          used with no balance left, the day becomes LOP (with a warning).</p>
+      </div>
+      </div>
+
       <div class="save-policy-row">
         <button id="savePolicyBtn" class="btn btn-primary">Save &amp; Recalculate</button>
+        <button id="resetPolicyBtn" class="btn">Reset to defaults</button>
         <span id="policySaved" class="muted-note"></span>
       </div>
+      <div class="card balances-card">
+        <div class="balances-head">
+          <h3>Leave Balances <span id="balYear" class="muted-note"></span></h3>
+          <input id="balSearch" class="input" type="text" placeholder="Search…" />
+        </div>
+        <div class="table-wrap balances-wrap">
+          <table class="data-table compact">
+            <thead>
+              <tr><th rowspan="2">Employee ID</th><th rowspan="2">Name</th>
+                <th colspan="3" class="grp">EL</th><th colspan="3" class="grp">ML</th><th colspan="3" class="grp">Compensatory Off</th></tr>
+              <tr><th class="num">Allocated</th><th class="num">Used</th><th class="num">Left</th>
+                <th class="num">Allocated</th><th class="num">Used</th><th class="num">Left</th>
+                <th class="num">Credited</th><th class="num">Used</th><th class="num">Left</th></tr>
+            </thead>
+            <tbody id="balBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <details class="card other-settings">
+        <summary>Other settings</summary>
+        <div class="policy-grid">
+          <div>
+            <label class="form-row">Grace period after entry time (minutes)
+              <input id="graceMinutes" class="input" type="number" min="0" /></label>
+            <label class="form-row">Paid weekly offs per 7 days (not counted as leave)
+              <input id="weeklyOffs" class="input" type="number" min="0" /></label>
+          </div>
+          <div>
+            <label class="form-row">eSSL .mdb file path
+              <div class="path-row">
+                <input id="dbPath" class="input" type="text" />
+                <button id="pickMdbBtn" class="btn btn-sm">Browse…</button>
+              </div>
+            </label>
+            <label class="form-row">DB password (optional) <input id="dbPassword" class="input" type="password" /></label>
+            <button id="testConnBtn" class="btn">Test Connection</button>
+            <div id="connResult" class="conn-result"></div>
+          </div>
+        </div>
+        <div class="save-policy-row">
+          <button id="saveOtherBtn" class="btn btn-primary">Save settings</button>
+          <span class="muted-note">Saves these settings together with the policy above.</span>
+        </div>
+        <div class="users-box">
+          <h4>Users <span class="muted-note">— who can log in to this app</span></h4>
+          <div id="usersList" class="users-list"></div>
+          <div class="users-add">
+            <input id="newUser" class="input" type="text" placeholder="New username" autocomplete="off" />
+            <input id="newUserPw" class="input" type="password" placeholder="Password (min 4)" autocomplete="new-password" />
+            <button id="addUserBtn" class="btn">＋ Add user</button>
+          </div>
+        </div>
+      </details>
+
     </section>
   </main>
 
-  <!-- ===================== ADD / EDIT EMPLOYEE ===================== -->
-  <div id="empModal" class="modal-overlay hidden">
-    <div class="modal modal-sm">
+  <!-- ===================== LEAVE / ATTENDANCE MODAL ===================== -->
+  <div id="leaveModal" class="modal-overlay hidden">
+    <div class="modal modal-leave">
       <div class="modal-head">
-        <h3 id="empModalTitle">Add Employee</h3>
-        <button id="empModalClose" class="btn btn-sm">✕</button>
+        <div><span class="modal-kicker">Mark Leave or Absence</span><h3 id="lvTitle">Employee</h3><span class="muted-note">The entry replaces the biometric rules for that date and updates Attendance &amp; Payroll.</span></div>
+        <button id="lvClose" class="btn btn-sm">✕</button>
       </div>
-      <div class="modal-form">
-        <label class="form-row">Employee ID <span class="muted-note">(as in the eSSL Employees table)</span>
-          <input id="fId" class="input" type="text" /></label>
-        <label class="form-row">Name <input id="fName" class="input" type="text" /></label>
-        <label class="form-row">Salary (₹ per month) <input id="fSalary" class="input" type="number" min="0" step="100" /></label>
-        <div id="empFormError" class="form-error"></div>
+      <div class="lv-body">
+        <div class="lv-balances" id="lvBalances"></div>
+
+        <div class="lv-grid">
+          <div>
+            <label class="form-row">Date being marked <input id="lvDate" class="input" type="date" /></label>
+            <div id="lvDayInfo" class="lv-dayinfo muted-note">Pick a date.</div>
+
+            <div class="form-row">Status</div>
+            <div class="lv-status" id="lvStatus">
+              <label><input type="radio" name="lvStatus" value="sick"> <b>Sick</b><span>−1.0 ML (LOP if no ML)</span></label>
+              <label><input type="radio" name="lvStatus" value="absent"> <b>Absent</b><span>full day: 1.0 LOP or 1.0 EL</span></label>
+              <label><input type="radio" name="lvStatus" value="partial"> <b>Partially Absent</b><span>half day: 0.5 EL / ML / LOP</span></label>
+              <label><input type="radio" name="lvStatus" value="compoff"> <b>Compensatory Off</b><span>credit +1 or redeem −1</span></label>
+            </div>
+
+            <div id="lvAbsent" class="lv-sub hidden">
+              <div class="lv-choice">Deduct 1.0 from:
+                <label><input type="radio" name="lvAbsCharge" value="LOP"> LOP (unpaid)</label>
+                <label><input type="radio" name="lvAbsCharge" value="EL"> EL (paid)</label></div>
+            </div>
+            <div id="lvPartial" class="lv-sub hidden">
+              <div class="lv-choice">Half:
+                <label><input type="radio" name="lvHalf" value="first"> First Half</label>
+                <label><input type="radio" name="lvHalf" value="second"> Second Half</label></div>
+              <div class="lv-choice">Deduct 0.5 from:
+                <label><input type="radio" name="lvCharge" value="EL"> EL</label>
+                <label><input type="radio" name="lvCharge" value="ML"> ML</label>
+                <label><input type="radio" name="lvCharge" value="LOP"> LOP</label></div>
+            </div>
+            <div id="lvCompoff" class="lv-sub hidden">
+              <div class="lv-choice">
+                <label><input type="radio" name="lvCo" value="credit"> Credit (+1.0) — worked an extra day</label>
+                <label><input type="radio" name="lvCo" value="redeem"> Redeem (−1.0) — paid day off</label></div>
+            </div>
+
+            <label class="form-row">Remarks <span class="muted-note">(optional)</span>
+              <textarea id="lvRemarks" class="input" rows="2"></textarea></label>
+            <div id="lvMsg" class="form-error"></div>
+            <div class="lv-actions">
+              <button id="lvSave" class="btn btn-primary">Save</button>
+              <button id="lvRemove" class="btn btn-danger hidden">Remove this day's entry</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="form-row">Entries this year</div>
+            <div class="lv-history" id="lvHistory"></div>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <div class="toolbar-spacer"></div>
-        <button id="empCancelBtn" class="btn">Cancel</button>
-        <button id="empSaveBtn" class="btn btn-primary">Save</button>
+        <button id="lvDone" class="btn">Close</button>
       </div>
     </div>
   </div>
@@ -175,11 +275,14 @@
   <aside id="drawer" class="drawer hidden">
     <div class="drawer-head">
       <div><h3 id="drawerName">Staff Member</h3><span id="drawerSub" class="muted-note"></span></div>
-      <button id="drawerClose" class="btn btn-sm">✕</button>
+      <div class="drawer-btns">
+        <button id="drawerMark" class="btn btn-sm btn-primary" title="Mark leave or absence">📅 Mark leave</button>
+        <button id="drawerClose" class="btn btn-sm">✕</button>
+      </div>
     </div>
     <div class="drawer-body">
       <table class="data-table compact">
-        <thead><tr><th>Date</th><th>Shift</th><th>In</th><th>Out</th><th>Late (min)</th><th>Status</th><th>Waive</th></tr></thead>
+        <thead><tr><th>Date</th><th>Shift</th><th>In</th><th>Out</th><th>Late (min)</th><th>Status</th><th>Waive</th><th>Mark</th></tr></thead>
         <tbody id="drawerBody"></tbody>
       </table>
     </div>

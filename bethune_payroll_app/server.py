@@ -14,11 +14,16 @@ file-dialog methods are swapped for web-friendly equivalents:
   * exports are written to a local folder and streamed to the browser as a
     download.
 
+Login: HTTP Basic Authentication against the `users` table in SQLite. The
+first run creates  admin / admin  — change it in Policy & Leaves -> Users.
+
 This is 100% local — nothing leaves the machine.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import mimetypes
 import os
@@ -69,9 +74,47 @@ def _augment_download(data):
     return data
 
 
+# verified "Authorization" header -> username (PBKDF2 is slow on purpose, so a
+# header is checked once; the cache is cleared whenever users/passwords change)
+_AUTH_CACHE: dict[str, str] = {}
+_AUTH_LOCK = threading.Lock()
+_USER_METHODS = {"add_user", "set_password", "delete_user"}
+
+
+def _authenticate(header: str | None) -> str | None:
+    if not header or not header.startswith("Basic "):
+        return None
+    with _AUTH_LOCK:
+        if header in _AUTH_CACHE:
+            return _AUTH_CACHE[header]
+    try:
+        username, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    user = API.store.verify_user(username, password)
+    if user:
+        with _AUTH_LOCK:
+            _AUTH_CACHE[header] = user
+    return user
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quieter console
         pass
+
+    def _login(self) -> str | None:
+        """Logged-in username, or None after sending a 401 login prompt."""
+        user = _authenticate(self.headers.get("Authorization"))
+        if user:
+            return user
+        body = b"Login required"
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Bethune Payroll", charset="UTF-8"')
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return None
 
     def _send(self, code, body, ctype="application/json"):
         if isinstance(body, (dict, list)):
@@ -81,11 +124,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")   # always serve the latest UI/data
         self.end_headers()
         self.wfile.write(body)
 
     # ----- static files + downloads ----- #
     def do_GET(self):
+        if not self._login():
+            return
         path = unquote(self.path.split("?")[0])
         if path == "/" or path == "":
             return self._serve_file(os.path.join(UI_DIR, "index.html"))
@@ -117,6 +163,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ----- API calls ----- #
     def do_POST(self):
+        user = self._login()
+        if not user:
+            return
         if not self.path.startswith("/api/"):
             return self._send(404, {"error": "not found"})
         method = self.path[len("/api/"):].split("?")[0]
@@ -127,7 +176,14 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length) or b"{}") if length else {}
             args = payload.get("args", [])
-            result = fn(*args)                      # already {ok, data|error}
+            API._request.user = user
+            try:
+                result = fn(*args)                  # already {ok, data|error}
+            finally:
+                API._request.user = None
+            if method in _USER_METHODS:
+                with _AUTH_LOCK:
+                    _AUTH_CACHE.clear()
             if isinstance(result, dict) and result.get("ok") and "data" in result:
                 result = {"ok": True, "data": _augment_download(result["data"])}
             return self._send(200, result)
@@ -147,6 +203,8 @@ def main():
         return
     print(f"Bethune Payroll — web app running at {url}")
     print(f"Exports are saved to: {DOWNLOAD_DIR}")
+    if API.store.verify_user("admin", "admin"):
+        print("Login: admin / admin  (change it in Policy & Leaves -> Users)")
     print("Press Ctrl+C to stop.")
     if "--no-open" not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
