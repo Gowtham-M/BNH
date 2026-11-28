@@ -51,6 +51,8 @@
         <input id="empSearch" class="input" type="text" placeholder="Search by ID or name…" />
         <div class="toolbar-spacer"></div>
         <span id="empSyncNote" class="muted-note">Employees come from eSSL automatically — add or remove staff in eTimeTrackLite.</span>
+        <input id="importFile" type="file" accept=".xlsx,.xlsm,.csv" style="display:none" />
+        <button id="importXlsxBtn" class="btn btn-accent" title="Import employees and salaries from an Excel (.xlsx) or CSV file. Needs columns: Employee ID, Name, Salary.">⬆ Import Excel</button>
         <button id="saveEmpBtn" class="btn btn-primary" disabled>Save Changes</button>
       </div>
       <div class="table-wrap">
@@ -190,15 +192,6 @@
         <div class="save-policy-row">
           <button id="saveOtherBtn" class="btn btn-primary">Save settings</button>
           <span class="muted-note">Saves these settings together with the policy above.</span>
-        </div>
-        <div class="users-box">
-          <h4>Users <span class="muted-note">— who can log in to this app</span></h4>
-          <div id="usersList" class="users-list"></div>
-          <div class="users-add">
-            <input id="newUser" class="input" type="text" placeholder="New username" autocomplete="off" />
-            <input id="newUserPw" class="input" type="password" placeholder="Password (min 4)" autocomplete="new-password" />
-            <button id="addUserBtn" class="btn">＋ Add user</button>
-          </div>
         </div>
       </details>
 

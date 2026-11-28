@@ -17,8 +17,12 @@ import os
 import re
 
 _ALIASES = {
+    # Note: more specific names come first (higher priority). "Sl.No" is the
+    # Employee ID in the Bethune salary workbook, so the serial-number names are
+    # listed last so a real "Employee ID"/"Code" column still wins when present.
     "employee_id": ["employee id", "emp id", "empid", "employee code", "emp code",
-                    "employee no", "emp no", "id", "code", "device id", "staff id"],
+                    "employee no", "emp no", "id", "code", "device id", "staff id",
+                    "sl no", "slno", "serial no", "serial number", "serial", "s no", "sno"],
     "name": ["name", "employee name", "staff name", "emp name"],
     "salary": ["salary", "monthly salary", "gross salary", "gross", "basic salary"],
     # optional columns
@@ -79,11 +83,19 @@ def read_employee_file(path: str) -> dict:
         import openpyxl
         wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
         try:
+            # The Bethune workbook has one working sheet per month, oldest first,
+            # plus "... BANK ..." sheets (only a net-pay column, which has no
+            # plain "Salary" header so they don't match). We want the LATEST
+            # month's working sheet, so keep the last sheet that parses rather
+            # than returning the first.
+            chosen = None
             for ws in wb.worksheets:
                 rows = [list(r) for r in ws.iter_rows(values_only=True)]
                 found = _rows_to_records(rows)
                 if found:
-                    return {"sheet": ws.title, "header_row": found[1], "rows": found[0]}
+                    chosen = {"sheet": ws.title, "header_row": found[1], "rows": found[0]}
+            if chosen:
+                return chosen
         finally:
             wb.close()
     else:

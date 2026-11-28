@@ -234,6 +234,51 @@ $("#saveEmpBtn").onclick = async () => {
   } catch (e) { toast("Save failed: " + e.message, "err"); }
 };
 
+/* ---------------- import employees from Excel / CSV ---------------- */
+$("#importXlsxBtn").onclick = () => {
+  if (Object.keys(State.edits).length &&
+      !confirm("You have unsaved changes in the table. Importing won't touch them, but to avoid confusion save or discard them first.\n\nImport anyway?")) return;
+  $("#importFile").value = "";   // allow re-picking the same file
+  $("#importFile").click();
+};
+
+$("#importFile").onchange = async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const btn = $("#importXlsxBtn");
+  btn.disabled = true;
+  try {
+    toast(`Reading ${file.name}…`);
+    const data_b64 = await fileToBase64(file);
+    const r = await call("import_employees_file", file.name, data_b64);
+    const bits = [];
+    if (r.added) bits.push(`${r.added} added`);
+    if (r.updated) bits.push(`${r.updated} updated`);
+    const msg = `Imported from “${r.sheet}”: ${bits.length ? bits.join(", ") : "no changes"} (${r.rows_read} row${r.rows_read === 1 ? "" : "s"} read)`;
+    if (r.skipped && r.skipped.length) {
+      alert(msg + "\n\nSome rows were skipped:\n\n" +
+        r.skipped.map((s) => `Row ${s.row}: ${s.reason}`).join("\n"));
+    }
+    toast(msg, r.skipped && r.skipped.length ? "err" : "ok", 6000);
+    State.payroll = null;          // salaries changed → recompute payroll next time
+    await loadEmployees();
+  } catch (e) {
+    toast("Import failed: " + e.message, "err", 6000);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// read a File as base64 (no data-URL prefix) for the Python side
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read the file."));
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+    reader.readAsDataURL(file);
+  });
+}
+
 window.addEventListener("beforeunload", (ev) => {
   if (Object.keys(State.edits).length) { ev.preventDefault(); ev.returnValue = ""; }
 });
@@ -482,49 +527,6 @@ $("#pickMdbBtn").onclick = async () => {
   } catch (e) { toast(e.message, "err"); }
 };
 
-/* ---------------- users (Policy & Leaves → Other settings) ---------------- */
-async function loadUsers() {
-  try {
-    const d = await call("list_users");
-    $("#usersList").innerHTML = d.users.map((u) => `
-      <div class="user-row" data-user="${esc(u)}">
-        <span class="user-avatar">${esc(u.slice(0, 1).toUpperCase())}</span>
-        <b>${esc(u)}</b>${d.me && d.me.toLowerCase() === u.toLowerCase() ? ' <span class="muted-note">(you)</span>' : ""}
-        <div class="toolbar-spacer"></div>
-        <button class="btn btn-sm js-pw">Change password</button>
-        ${d.me && d.me.toLowerCase() === u.toLowerCase() ? "" : '<button class="btn btn-sm btn-danger js-del">Delete</button>'}
-      </div>`).join("");
-    $$("#usersList .js-pw").forEach((b) => b.onclick = async () => {
-      const u = b.closest(".user-row").dataset.user;
-      const pw = prompt(`New password for ${u} (at least 4 characters):`);
-      if (pw === null) return;
-      try {
-        await call("set_password", u, pw);
-        toast(`Password changed for ${u}` + (d.me && d.me.toLowerCase() === u.toLowerCase() ? " — log in again with the new password" : ""), "ok", 5000);
-        refreshStatus();
-      } catch (e) { toast(e.message, "err"); }
-    });
-    $$("#usersList .js-del").forEach((b) => b.onclick = async () => {
-      const u = b.closest(".user-row").dataset.user;
-      if (!confirm(`Delete user ${u}? They won't be able to log in.`)) return;
-      try { await call("delete_user", u); toast(`Deleted user ${u}`, "ok"); loadUsers(); } catch (e) { toast(e.message, "err"); }
-    });
-  } catch (e) { $("#usersList").innerHTML = `<div class="muted-note">${esc(e.message)}</div>`; }
-}
-$("#addUserBtn").onclick = async () => {
-  try {
-    await call("add_user", $("#newUser").value, $("#newUserPw").value);
-    toast(`Added user ${$("#newUser").value.trim()}`, "ok");
-    $("#newUser").value = ""; $("#newUserPw").value = "";
-    loadUsers();
-  } catch (e) { toast(e.message, "err"); }
-};
-$("#userChip").onclick = () => {
-  $('.tab[data-tab="policy"]').click();
-  const box = $(".other-settings"); box.open = true;
-  setTimeout(() => $(".users-box").scrollIntoView({ behavior: "smooth", block: "center" }), 50);
-};
-
 /* ---------------- live updates: follow the eSSL .mdb ---------------- */
 // Every 20 s ask the server for the .mdb's modified-time stamp (no database read).
 // When eTimeTrackLite saves new punches / employees the stamp changes; we wait until
@@ -747,7 +749,7 @@ $("#balSearch").addEventListener("input", renderBalanceTable);
 
 async function boot() {
   initPickers();
-  await Promise.all([refreshStatus(), loadConfig(), loadEmployees(), loadUsers()]);
+  await Promise.all([refreshStatus(), loadConfig(), loadEmployees()]);
   liveCheck();                                                // remember the current .mdb stamp
 }
 apiReady().then(boot);
