@@ -46,6 +46,7 @@ MONEY_COLS = (4, 5, 6, 7, 8, 9, 10, 11, 12)
 
 def policy_text(cfg: dict) -> str:
     return (f"Policy: morning {cfg['morning_entry']}, evening {cfg['evening_entry']} · "
+            f"first {cfg.get('free_leaves', 0)} leaves/month paid, then "
             f"leaves ≤{cfg['leave_tier1_max']} → ₹{cfg['leave_tier1_rate']}/day · "
             f"≤{cfg['leave_tier2_max']} → ₹{cfg['leave_tier2_rate']}/day · "
             f">{cfg['leave_tier2_max']} → salary/{cfg['leave_tier3_divisor']} per day · "

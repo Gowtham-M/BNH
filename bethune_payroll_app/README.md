@@ -65,8 +65,8 @@ its data by itself within about half a minute — no refresh button.
    subtracts ADV DEDUCTION automatically). Click a row for daily punches;
    **Waive** excuses a day; 📅 on a day marks leave for that date.
 3. **Policy & Leaves** — (a) morning shift entry, (b) evening shift entry,
-   (c) up to 4 leaves ₹100/day, (d) up to 7 leaves ₹200/day, (e) more than 7
-   leaves salary ÷ 30 per day, (f) every 3 late days ₹50. Under *Other settings*:
+   (c) first 3 leaves a month paid, (d) up to 4 leaves ₹100/day, (e) up to 7 leaves ₹200/day, (f) more than 7
+   leaves salary ÷ 30 per day, (g) every 3 late days ₹50. Under *Other settings*:
    grace minutes, paid weekly offs, `.mdb` path, Users.
 
 ## Employees are synced from eSSL
@@ -119,7 +119,8 @@ Plus optional remarks.
 ATTENDANCE            = days with at least one punch
 Late day              = first punch after shift entry time (+ grace)
 Leaves                = days WITHOUT a leave entry - their attendance - paid weekly offs - waived days
-ATTENDANCE DEDUCTION  = leaves x rate   (rate: <=4 -> 100, <=7 -> 200, >7 -> salary/30)
+ATTENDANCE DEDUCTION  = (leaves - 3 paid leaves, min 0) x rate
+                        (rate picked by total leaves: <=4 -> 100, <=7 -> 200, >7 -> salary/30)
                         + LOP days x salary/30   (LOP from leave entries)
 LATE DEDUCTION        = floor(late days / 3) x 50
 NET AMOUNT            = salary - PF - ESI - P TAX - ATTENDANCE DED - LATE DED

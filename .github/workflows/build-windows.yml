@@ -1,0 +1,56 @@
+# Builds BethunePayroll.exe on GitHub's Windows machines.
+# Download it from: GitHub -> Actions -> "Build Windows exe" -> latest run -> Artifacts.
+#   32-bit: uses the same 32-bit Access driver as eTimeTrackLite (recommended)
+#   64-bit: needs the 64-bit Access Database Engine installed on the PC
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+    defaults:
+      run:
+        working-directory: bethune_payroll_app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+
+      - name: Install dependencies
+        run: |
+          python -c "import struct; print(struct.calcsize('P')*8, 'bit Python')"
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Self-tests
+        run: |
+          python leave_engine.py
+          python payroll_engine.py
+          python excel_exporter.py
+          python local_store.py
+
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name BethunePayroll
+          --add-data "ui;ui"
+          --hidden-import pyodbc
+          --collect-all webview
+          main.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BethunePayroll-${{ matrix.arch == 'x86' && '32bit' || '64bit' }}
+          path: bethune_payroll_app/dist/BethunePayroll.exe
+          if-no-files-found: error
