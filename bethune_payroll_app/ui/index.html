@@ -59,7 +59,8 @@
         <table class="data-table">
           <thead>
             <tr><th>Employee ID</th><th>Name</th><th class="num">Salary <span class="req">*</span></th>
-              <th>Bank Account</th><th class="num">PF</th><th class="num">ESI</th><th class="num">P TAX</th><th>eSSL</th></tr>
+              <th>Bank Account</th><th class="num">PF</th><th class="num">ESI</th><th class="num">P TAX</th>
+              <th title="Exempt from the late penalty — this person is never counted late">Late exempt</th><th>eSSL</th></tr>
           </thead>
           <tbody id="empTableBody"></tbody>
         </table>
@@ -168,14 +169,37 @@
         </div>
       </div>
 
+      <div class="card holidays-card">
+        <div class="balances-head">
+          <h3>Holidays <span class="muted-note">— paid days, never counted as absent (all staff)</span></h3>
+          <button id="seedHolidaysBtn" class="btn btn-sm">+ Add Indian holidays (2025–2027)</button>
+        </div>
+        <div class="holiday-add">
+          <input id="holDate" class="input" type="date" />
+          <input id="holName" class="input" type="text" placeholder="Name (e.g. Diwali)" />
+          <button id="addHolidayBtn" class="btn">＋ Add holiday</button>
+          <span class="muted-note">Weekly offs (above, e.g. Sunday) are automatic — only add extra dates here.</span>
+        </div>
+        <div id="holidayList" class="holiday-list"></div>
+      </div>
+
       <details class="card other-settings">
         <summary>Other settings</summary>
         <div class="policy-grid">
           <div>
             <label class="form-row">Grace period after entry time (minutes)
               <input id="graceMinutes" class="input" type="number" min="0" /></label>
-            <label class="form-row">Paid weekly offs per 7 days (not counted as leave)
-              <input id="weeklyOffs" class="input" type="number" min="0" /></label>
+            <div class="form-row">Weekly holiday (paid, not counted as leave)
+              <div id="weeklyOffDays" class="weekday-picker">
+                <label><input type="checkbox" value="6" /> Sun</label>
+                <label><input type="checkbox" value="0" /> Mon</label>
+                <label><input type="checkbox" value="1" /> Tue</label>
+                <label><input type="checkbox" value="2" /> Wed</label>
+                <label><input type="checkbox" value="3" /> Thu</label>
+                <label><input type="checkbox" value="4" /> Fri</label>
+                <label><input type="checkbox" value="5" /> Sat</label>
+              </div>
+            </div>
           </div>
           <div>
             <label class="form-row">eSSL .mdb file path

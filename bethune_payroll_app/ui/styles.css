@@ -407,6 +407,18 @@ th.grp { text-align: center; border-left: 1px solid var(--line); }
 
 /* ---------------- Employees: eSSL status ---------------- */
 .essl-cell { white-space: nowrap; }
+.exempt-cell { text-align: center; }
+
+/* weekly-off weekday picker + holidays manager */
+.weekday-picker { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.weekday-picker label { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.holidays-card { margin-top: 14px; }
+.holiday-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.holiday-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.holiday-row { display: flex; align-items: center; gap: 12px; padding: 6px 10px; border: 1px solid var(--line, #e3e8ef); border-radius: 8px; }
+.holiday-row .hol-date { font-weight: 600; white-space: nowrap; }
+.holiday-row .hol-name { flex: 1; color: var(--muted, #667); }
+.lv-holiday { margin-top: 8px; padding: 6px 10px; background: #e3ecf7; color: var(--navy, #1f3a5f); border-radius: 8px; }
 .row-removed td { background: #fbf3f3; color: #8a6b6b; }
 .row-removed .cell-edit { color: #8a6b6b; }
 

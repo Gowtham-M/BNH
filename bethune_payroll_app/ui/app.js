@@ -113,6 +113,7 @@ async function refreshStatus() {
     }
     $("#lastPunchFile").textContent = s.mdb_modified ? `eSSL database file last saved ${fmtDateTime(s.mdb_modified)}` : "";
     reportSync(s.sync);
+    return s;
   } catch (e) {
     $("#syncBadge").className = "sync-badge sync-err";
     $("#syncText").textContent = "Backend error";
@@ -155,9 +156,9 @@ function renderEmployees() {
   });
   const body = $("#empTableBody");
   if (!State.employees.length) {
-    body.innerHTML = `<tr><td colspan="8" class="empty">No employees yet. They are copied from eSSL automatically — check the .mdb path in Policy &amp; Leaves → Other settings, then click <b>↻ Refresh Data</b>.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="empty">No employees yet. They are copied from eSSL automatically — check the .mdb path in Policy &amp; Leaves → Other settings, then click <b>↻ Refresh Data</b>.</td></tr>`;
   } else if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="8" class="empty">No match for “${esc(q)}”.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="empty">No match for “${esc(q)}”.</td></tr>`;
   } else {
     const num = (v) => (v === "" || v == null) ? "" : v;
     body.innerHTML = rows.map((e) => {
@@ -174,6 +175,7 @@ function renderEmployees() {
         <td class="num"><input class="cell-edit js-f num" data-f="pf" type="number" min="0" value="${num(c.pf)}" style="width:80px"></td>
         <td class="num"><input class="cell-edit js-f num" data-f="esi" type="number" min="0" value="${num(c.esi)}" style="width:72px"></td>
         <td class="num"><input class="cell-edit js-f num" data-f="ptax" type="number" min="0" value="${num(c.ptax)}" style="width:72px"></td>
+        <td class="exempt-cell"><label class="toggle" title="Exempt from the late penalty — this person is never counted late"><input class="js-f" data-f="late_exempt" type="checkbox" ${c.late_exempt ? "checked" : ""}><span class="slider"></span></label></td>
         <td class="essl-cell">${removed
           ? `<span class="pill-cell p-red" title="No longer in eSSL. Salary and leave history are kept.">Removed</span> <button class="btn btn-sm btn-danger js-del" title="Delete from this app">Delete</button>`
           : `<span class="pill-cell p-green" title="Present in eSSL">✓ In eSSL</span>`}</td>
@@ -184,9 +186,11 @@ function renderEmployees() {
       tr.querySelectorAll(".js-f").forEach((inp) => inp.addEventListener("input", () => {
         const orig = State.employees.find((x) => String(x.employee_id) === id);
         const val = {};
-        tr.querySelectorAll(".js-f").forEach((i) => { val[i.dataset.f] = i.type === "number" ? i.value : i.value.trim(); });
+        tr.querySelectorAll(".js-f").forEach((i) => {
+          val[i.dataset.f] = i.type === "checkbox" ? (i.checked ? 1 : 0) : i.type === "number" ? i.value : i.value.trim();
+        });
         val.name = tr.querySelector('[data-f="name"]').value;
-        const same = (f) => ["salary", "pf", "esi", "ptax"].includes(f)
+        const same = (f) => ["salary", "pf", "esi", "ptax", "late_exempt"].includes(f)
           ? Number(val[f] || 0) === Number(orig[f] || 0)
           : String(val[f] ?? "") === String(orig[f] ?? "");
         const changed = !Object.keys(val).every(same);
@@ -422,8 +426,12 @@ async function openDrawer(id) {
         <td>${esc(r.check_in) || "—"}</td><td>${esc(r.check_out) || "—"}</td>
         <td class="num">${r.late_minutes || 0}</td>
         <td><span class="pill-cell ${r.override ? (r.status.includes("LOP") ? "p-red" : "p-blue")
-                                   : r.status === "Late" ? "p-red" : r.status === "Excused" ? "p-amber" : "p-green"}"
-                 title="${r.override ? "Admin entry — biometric rules don't apply to this day" : ""}">${esc(r.status)}</span></td>
+                                   : r.holiday ? "p-blue"
+                                   : r.status === "Late" ? "p-red" : r.status === "Absent" ? "p-red"
+                                   : r.status === "Excused" ? "p-amber" : "p-green"}"
+                 title="${r.override ? "Admin entry — biometric rules don't apply to this day"
+                        : r.holiday ? "Holiday — paid, never counted absent"
+                        : r.status === "Absent" ? "No biometric punch — counted as a leave. Use 📅 to mark Sick / Absent / Leave." : ""}">${esc(r.status)}</span></td>
         <td><label class="toggle"><input type="checkbox" data-date="${esc(r.date)}" ${r.waived ? "checked" : ""}><span class="slider"></span></label></td>
         <td><button class="btn btn-sm js-day" data-date="${esc(r.date)}" title="Mark leave or absence on ${esc(r.date)}">📅</button></td>
       </tr>`).join("")
@@ -453,7 +461,7 @@ const POLICY_FIELDS = {
   graceMinutes: ["grace_minutes", "num"],
   t1Max: ["leave_tier1_max", "num"], t1Rate: ["leave_tier1_rate", "num"],
   t2Max: ["leave_tier2_max", "num"], t2Rate: ["leave_tier2_rate", "num"],
-  t3Div: ["leave_tier3_divisor", "num"], weeklyOffs: ["paid_weekly_offs", "num"],
+  t3Div: ["leave_tier3_divisor", "num"],
   lateBlock: ["late_block_days", "num"], latePenalty: ["late_block_penalty", "num"],
   elQuota: ["el_quota", "num"], elPeriod: ["el_quota_period", "text"],
   mlQuota: ["ml_quota", "num"], mlPeriod: ["ml_quota_period", "text"],
@@ -471,14 +479,24 @@ async function loadConfig() {
   const c = await call("get_config");
   State.config = c;
   for (const [id, [key]] of Object.entries(POLICY_FIELDS)) $("#" + id).value = c[key] ?? "";
+  const offs = new Set((c.weekly_off_days || []).map(Number));
+  $$("#weeklyOffDays input[type=checkbox]").forEach((cb) => { cb.checked = offs.has(Number(cb.value)); });
   $("#t2MaxEcho").textContent = c.leave_tier2_max;
   $("#policyLine").textContent = policyLine(c);
+  loadHolidays();
+}
+
+// which weekday numbers (Mon=0..Sun=6) are ticked as weekly holidays
+function readWeeklyOffDays() {
+  return $$("#weeklyOffDays input[type=checkbox]:checked").map((cb) => Number(cb.value)).sort((a, b) => a - b);
 }
 // fill the boxes with factory defaults; nothing changes until Save is clicked
 $("#resetPolicyBtn").onclick = async () => {
   try {
     const d = await call("get_default_config");
     for (const [id, [key]] of Object.entries(POLICY_FIELDS)) if (key in d) $("#" + id).value = d[key];
+    const offs = new Set((d.weekly_off_days || []).map(Number));
+    $$("#weeklyOffDays input[type=checkbox]").forEach((cb) => { cb.checked = offs.has(Number(cb.value)); });
     $("#t2MaxEcho").textContent = d.leave_tier2_max;
     $("#policySaved").textContent = "Defaults filled in — click Save & Recalculate to apply";
   } catch (e) { toast(e.message, "err"); }
@@ -488,7 +506,7 @@ $("#resetPolicyBtn").onclick = async () => {
 $("#t2Max").addEventListener("input", () => { $("#t2MaxEcho").textContent = $("#t2Max").value || "?"; });
 
 $("#savePolicyBtn").onclick = async () => {
-  const cfg = {};
+  const cfg = { weekly_off_days: readWeeklyOffDays() };
   for (const [id, [key, kind]] of Object.entries(POLICY_FIELDS)) {
     const v = $("#" + id).value;
     cfg[key] = kind === "num" ? (v === "" ? null : Number(v)) : v.trim();
@@ -527,41 +545,48 @@ $("#pickMdbBtn").onclick = async () => {
   } catch (e) { toast(e.message, "err"); }
 };
 
-/* ---------------- live updates: follow the eSSL .mdb ---------------- */
-// Every 20 s ask the server for the .mdb's modified-time stamp (no database read).
-// When eTimeTrackLite saves new punches / employees the stamp changes; we wait until
-// it has stopped changing (eSSL may still be writing), then reload everything.
-const LIVE_MS = 20000;
-let liveStamp = null, liveBusy = false;
+/* ---------------- live updates: re-read the eSSL .mdb on a timer ---------------- */
+// We can't trust the .mdb's modified-time: while eTimeTrackLite holds the database
+// open during a sync, Windows may not flush the file's timestamp, so watching it can
+// miss new punches until the app restarts. Instead we force an actual re-read of the
+// database every few minutes. Each read copies the whole (~250 MB) .mdb, so the
+// interval is deliberately generous.
+const LIVE_MS = 180000;          // 3 minutes
+let liveBusy = false, lastPunchSeen, lastVisibleRefresh = 0;
 
-async function liveCheck() {
+async function liveTick() {
   if (liveBusy) return;
   liveBusy = true;
   try {
-    let stamp = await call("get_mdb_stamp");
-    if (liveStamp === null) { liveStamp = stamp; return; }
-    if (stamp === liveStamp) return;
-    await new Promise((r) => setTimeout(r, 5000));          // let eSSL finish writing
-    const again = await call("get_mdb_stamp");
-    if (again !== stamp) return;                              // still changing: next round
-    liveStamp = stamp;
-    await liveRefresh();
-  } catch (e) { /* server briefly unavailable — try again next round */ }
+    await call("refresh_now");                               // drop cached reads -> next read hits the live file
+    if (await liveRefresh()) toast("New data from eSSL — updated", "ok");
+  } catch (e) { /* backend briefly unavailable — try again next round */ }
   finally { liveBusy = false; }
 }
 
+// reload everything; return true only when the latest punch actually moved (so an
+// idle re-read stays silent)
 async function liveRefresh() {
-  await refreshStatus();                                      // re-syncs employees from eSSL
+  const s = await refreshStatus();                            // re-syncs employees, updates the last-punch header
+  const stamp = s ? `${s.last_punch || ""}|${s.employees || 0}` : null;
+  const changed = lastPunchSeen !== undefined && stamp !== null && stamp !== lastPunchSeen;
+  if (stamp !== null) lastPunchSeen = stamp;
   // don't redraw the Employees table under someone who is typing in it
   const typing = document.activeElement && document.activeElement.closest("#empTableBody");
   if (!typing) await loadEmployees();
   if (State.payroll) await loadPayroll();                     // keeps search, filter and date
   if (State.drawerId) await openDrawer(State.drawerId);
-  toast("New data from eSSL — updated", "ok");
+  return changed;
 }
 
-setInterval(liveCheck, LIVE_MS);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) liveCheck(); });
+setInterval(liveTick, LIVE_MS);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  const now = Date.now();
+  if (now - lastVisibleRefresh < 60000) return;               // at most once a minute on focus
+  lastVisibleRefresh = now;
+  liveTick();
+});
 
 /* ===================================================================== */
 /* Leave modal: EL / ML / Comp-Off + day overrides                       */
@@ -651,7 +676,17 @@ async function loadDay() {
     const punches = d.punches.length ? "Punches: " + d.punches.join(", ") : "No biometric punch on this date";
     const lock = d.locked ? `<div class="lock-inline">🔒 ${MONTHS[+iso.slice(5, 7) - 1]} ${iso.slice(0, 4)} is paid &amp; locked — this date can't be changed.</div>` : "";
     const ex = d.entry ? `<div class="lv-existing">Already marked: <b>${esc(d.entry.label)}</b> — saving will replace it.</div>` : "";
-    $("#lvDayInfo").innerHTML = `${esc(punches)}${ex}${lock}`;
+    let hol = "";
+    if (d.weekly_off) {
+      hol = `<div class="lv-holiday">🎉 Weekly holiday (${esc(d.holiday_name || "weekly off")}) — change it in Policy &amp; Leaves.</div>`;
+    } else if (d.holiday_marked) {
+      hol = `<div class="lv-holiday">🎉 Holiday: <b>${esc(d.holiday_name)}</b>${d.locked ? "" : ' <button id="lvHolToggle" class="btn btn-sm" data-on="0">Remove holiday</button>'}</div>`;
+    } else if (!d.locked) {
+      hol = `<div class="lv-holiday"><button id="lvHolToggle" class="btn btn-sm" data-on="1">Mark this date a holiday (all staff)</button></div>`;
+    }
+    $("#lvDayInfo").innerHTML = `${esc(punches)}${ex}${hol}${lock}`;
+    const ht = $("#lvHolToggle");
+    if (ht) ht.onclick = () => toggleDayHoliday(iso, ht.dataset.on === "1");
     renderBalances(d.balances, `as of ${MONTHS[+iso.slice(5, 7) - 1]} ${iso.slice(0, 4)}`);
     // load the existing entry into the form (edit mode)
     if (d.entry) {
@@ -676,6 +711,23 @@ async function loadDay() {
   }
 }
 $("#lvDate").addEventListener("change", loadDay);
+
+// mark / unmark this date as an org-wide holiday (affects every employee)
+async function toggleDayHoliday(iso, on) {
+  let name = "Holiday";
+  if (on) {
+    name = prompt("Holiday name (e.g. Diwali):", "Holiday");
+    if (name === null) return;                 // cancelled
+  }
+  try {
+    await call("set_holiday", iso, name || "Holiday", on);
+    toast(on ? `Marked ${iso} a holiday (all staff)` : `Removed holiday ${iso}`, "ok");
+    LV.changed = true;
+    await loadDay();
+    if (typeof loadHolidays === "function") loadHolidays();
+    refreshAfterLeaveChange();
+  } catch (e) { $("#lvMsg").textContent = e.message; }
+}
 
 function syncSub() {
   const st = radio("lvStatus");
@@ -747,9 +799,66 @@ function renderBalanceTable() {
 }
 $("#balSearch").addEventListener("input", renderBalanceTable);
 
+/* ===================================================================== */
+/* Holidays manager (Policy & Leaves)                                    */
+/* ===================================================================== */
+const WDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const fmtHolidayDate = (iso) => `${iso} · ${WDAY[new Date(iso + "T00:00:00").getDay()]}`;
+
+// a holiday was added/removed: refresh the list + any open attendance view
+async function afterHolidayChange() {
+  State.payroll = null;
+  await loadHolidays();
+  if ($("#tab-attendance").classList.contains("active") || State.payroll) await loadPayroll();
+  if (State.drawerId) await openDrawer(State.drawerId);
+}
+
+async function loadHolidays() {
+  try {
+    const d = await call("list_holidays");
+    const list = d.holidays || [];
+    const el = $("#holidayList");
+    el.innerHTML = list.length ? list.map((h) => `
+      <div class="holiday-row" data-date="${esc(h.date)}">
+        <span class="hol-date">${esc(fmtHolidayDate(h.date))}</span>
+        <span class="hol-name">${esc(h.name)}</span>
+        <button class="btn btn-sm btn-danger js-delhol" title="Remove this holiday">✕</button>
+      </div>`).join("")
+      : `<div class="muted-note" style="padding:8px">No extra holiday dates yet. Weekly offs are set above; use “Add Indian holidays” to preload festivals.</div>`;
+    el.querySelectorAll(".js-delhol").forEach((b) => b.onclick = () => removeHoliday(b.closest(".holiday-row").dataset.date));
+  } catch (e) { $("#holidayList").innerHTML = `<div class="muted-note">${esc(e.message)}</div>`; }
+}
+
+async function removeHoliday(iso) {
+  try {
+    await call("set_holiday", iso, "", false);
+    toast(`Removed holiday ${iso} — recalculating`, "ok");
+    await afterHolidayChange();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+$("#addHolidayBtn").onclick = async () => {
+  const iso = $("#holDate").value, name = $("#holName").value.trim();
+  if (!iso) { toast("Pick a date for the holiday", "err"); return; }
+  try {
+    await call("set_holiday", iso, name || "Holiday", true);
+    toast(`Added holiday ${iso}`, "ok");
+    $("#holDate").value = ""; $("#holName").value = "";
+    await afterHolidayChange();
+  } catch (e) { toast(e.message, "err"); }
+};
+
+$("#seedHolidaysBtn").onclick = async () => {
+  if (!confirm("Add the preset Indian national + festival holidays for 2025–2027?\n\nExisting dates are kept. Festival dates are approximate — review and edit them.")) return;
+  try {
+    const r = await call("seed_indian_holidays");
+    toast(`Added ${r.added} holiday${r.added === 1 ? "" : "s"}`, "ok");
+    await afterHolidayChange();
+  } catch (e) { toast(e.message, "err"); }
+};
+
 async function boot() {
   initPickers();
   await Promise.all([refreshStatus(), loadConfig(), loadEmployees()]);
-  liveCheck();                                                // remember the current .mdb stamp
 }
 apiReady().then(boot);

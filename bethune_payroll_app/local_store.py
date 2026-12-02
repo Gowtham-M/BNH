@@ -32,8 +32,8 @@ from datetime import date, datetime
 
 from payroll_engine import merge_config
 
-EMP_COLUMNS = ("employee_id", "name", "salary", "bank_account", "pf", "esi", "ptax")
-OPTIONAL_FIELDS = ("bank_account", "pf", "esi", "ptax")
+EMP_COLUMNS = ("employee_id", "name", "salary", "bank_account", "pf", "esi", "ptax", "late_exempt")
+OPTIONAL_FIELDS = ("bank_account", "pf", "esi", "ptax", "late_exempt")
 
 
 DEFAULT_USER, DEFAULT_PASSWORD = "admin", "admin"
@@ -103,6 +103,7 @@ def _clean(emp: dict) -> dict:
         "pf": _amount(emp.get("pf"), "PF", eid),
         "esi": _amount(emp.get("esi"), "ESI", eid),
         "ptax": _amount(emp.get("ptax"), "P TAX", eid),
+        "late_exempt": 1 if emp.get("late_exempt") else 0,
     }
 
 
@@ -126,6 +127,7 @@ class LocalStore:
                     pf           REAL NOT NULL DEFAULT 0,
                     esi          REAL NOT NULL DEFAULT 0,
                     ptax         REAL NOT NULL DEFAULT 0,
+                    late_exempt  INTEGER NOT NULL DEFAULT 0,
                     created_at   TEXT,
                     updated_at   TEXT
                 );
@@ -168,6 +170,11 @@ class LocalStore:
                     locked_at TEXT,
                     PRIMARY KEY (year, month)
                 );
+                -- public / marked holidays (org-wide, one row per date)
+                CREATE TABLE IF NOT EXISTS holidays (
+                    date TEXT PRIMARY KEY,               -- ISO yyyy-mm-dd
+                    name TEXT NOT NULL DEFAULT ''
+                );
                 """
             )
             # upgrade stores created before Bank Account / PF / ESI / P TAX existed
@@ -176,6 +183,8 @@ class LocalStore:
                              ("pf", "REAL NOT NULL DEFAULT 0"),
                              ("esi", "REAL NOT NULL DEFAULT 0"),
                              ("ptax", "REAL NOT NULL DEFAULT 0"),
+                             # a few staff never incur the late penalty
+                             ("late_exempt", "INTEGER NOT NULL DEFAULT 0"),
                              # eSSL sync: 'active' = in eSSL, 'removed' = deleted there
                              ("essl_status", "TEXT NOT NULL DEFAULT 'active'"),
                              ("essl_name", "TEXT NOT NULL DEFAULT ''")):
@@ -213,9 +222,9 @@ class LocalStore:
         now = self._now()
         self._conn.execute(
             "INSERT INTO employees (employee_id, name, salary, bank_account, pf, esi, ptax, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "late_exempt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (e["employee_id"], e["name"], e["salary"], e["bank_account"],
-             e["pf"], e["esi"], e["ptax"], now, now))
+             e["pf"], e["esi"], e["ptax"], e["late_exempt"], now, now))
 
     def add_employee(self, emp: dict) -> dict:
         e = _clean(emp)
@@ -238,9 +247,9 @@ class LocalStore:
                 raise ValueError(f"Employee ID {e['employee_id']} already exists")
             self._conn.execute(
                 "UPDATE employees SET employee_id=?, name=?, salary=?, bank_account=?, "
-                "pf=?, esi=?, ptax=?, updated_at=? WHERE employee_id=?",
+                "pf=?, esi=?, ptax=?, late_exempt=?, updated_at=? WHERE employee_id=?",
                 (e["employee_id"], e["name"], e["salary"], e["bank_account"],
-                 e["pf"], e["esi"], e["ptax"], self._now(), old))
+                 e["pf"], e["esi"], e["ptax"], e["late_exempt"], self._now(), old))
             if e["employee_id"] != old:   # keep this person's waivers + leave on the new ID
                 self._conn.execute(
                     "UPDATE OR REPLACE waivers SET employee_code=? WHERE employee_code=?",
@@ -286,9 +295,9 @@ class LocalStore:
                 if cur:
                     self._conn.execute(
                         "UPDATE employees SET name=?, salary=?, bank_account=?, pf=?, esi=?, "
-                        "ptax=?, updated_at=? WHERE employee_id=?",
+                        "ptax=?, late_exempt=?, updated_at=? WHERE employee_id=?",
                         (e["name"], e["salary"], e["bank_account"], e["pf"], e["esi"],
-                         e["ptax"], self._now(), eid))
+                         e["ptax"], e["late_exempt"], self._now(), eid))
                     updated += 1
                 else:
                     self._insert(e)
@@ -432,6 +441,48 @@ class LocalStore:
                     (employee_id, duty_date))
 
     # ------------------------------------------------------------------ #
+    # Holidays (org-wide: weekly offs come from policy; these are extra dates)
+    # ------------------------------------------------------------------ #
+    def get_holiday_dates(self) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT date FROM holidays").fetchall()
+        return {r["date"] for r in rows}
+
+    def list_holidays(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT date, name FROM holidays ORDER BY date").fetchall()
+        return [dict(r) for r in rows]
+
+    def set_holiday(self, iso_date: str, name: str, on: bool) -> None:
+        date.fromisoformat(iso_date)  # validate
+        with self._lock, self._conn:
+            if on:
+                self._conn.execute(
+                    "INSERT INTO holidays (date, name) VALUES (?, ?) "
+                    "ON CONFLICT(date) DO UPDATE SET name=excluded.name",
+                    (iso_date, " ".join(str(name or "").split()) or "Holiday"))
+            else:
+                self._conn.execute("DELETE FROM holidays WHERE date=?", (iso_date,))
+
+    def add_holidays(self, rows: list[dict]) -> dict:
+        """Bulk add (seed) holidays; existing dates are kept as-is. Returns how many
+        new dates were added."""
+        added = 0
+        with self._lock, self._conn:
+            for r in rows or []:
+                iso = str(r.get("date") or "")
+                try:
+                    date.fromisoformat(iso)
+                except ValueError:
+                    continue
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO holidays (date, name) VALUES (?, ?)",
+                    (iso, " ".join(str(r.get("name") or "").split()) or "Holiday"))
+                added += cur.rowcount
+        return {"added": added}
+
+    # ------------------------------------------------------------------ #
     # Leave entries (admin day overrides)
     # ------------------------------------------------------------------ #
     _LEAVE_COLS = ("employee_id", "date", "status", "half", "charge", "co_action",
@@ -548,6 +599,11 @@ if __name__ == "__main__":
     s.update_employee("53", {"employee_id": "153", "pf": 1700})      # partial edit + ID change
     e = s.list_employees()[0]
     assert e["employee_id"] == "153" and e["pf"] == 1700 and e["salary"] == 15000, e
+    assert e["late_exempt"] == 0, e
+    s.update_employee("153", {"late_exempt": True})                 # flag late-exempt
+    assert s.list_employees()[0]["late_exempt"] == 1
+    s.update_employee("153", {"late_exempt": False})                # and clear it again
+    assert s.list_employees()[0]["late_exempt"] == 0
     assert s.get_waivers() == {"153": {"2026-11-02"}}
     r = s.add_missing_employees([{"employee_id": "7", "name": "Mitta"}, {"employee_id": "153", "name": "x"}])
     assert r["added"] == 1 and r["existing"] == 1
@@ -581,4 +637,12 @@ if __name__ == "__main__":
         s.delete_user("Office"); raise AssertionError("deleted last user")
     except ValueError:
         pass
+    # holidays
+    s.set_holiday("2026-01-26", "Republic Day", True)
+    s.set_holiday("2026-12-25", "Christmas", True)
+    assert s.get_holiday_dates() == {"2026-01-26", "2026-12-25"}
+    r = s.add_holidays([{"date": "2026-12-25", "name": "dup"}, {"date": "2026-08-15", "name": "Independence Day"}])
+    assert r["added"] == 1 and len(s.list_holidays()) == 3, (r, s.list_holidays())
+    s.set_holiday("2026-12-25", "", False)
+    assert "2026-12-25" not in s.get_holiday_dates()
     print("local_store self-test OK:", s.list_employees())

@@ -21,6 +21,7 @@ A `DemoAdapter` with the identical interface is provided so the full app
 from __future__ import annotations
 
 import csv
+import glob
 import io
 import os
 import platform
@@ -28,7 +29,49 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import datetime
+
+
+# --------------------------------------------------------------------------- #
+# Shared read-only temp copies of the .mdb.
+# eTimeTrackLite keeps the live database locked while it downloads punches, so we
+# never read it directly — we read a copy in the OS temp dir. Each copy gets a
+# UNIQUE name (so concurrent reads never collide, which used to raise
+# "[WinError 32] ... used by another process") and is reused across reads until
+# the file changes, so one refresh copies the ~250 MB database once, not per table.
+# --------------------------------------------------------------------------- #
+_COPY_PREFIX = "bnh_essl_"
+_copy_lock = threading.Lock()
+_mdb_copies: dict[tuple, str] = {}     # (abspath, mtime_ns, size) -> temp copy path
+
+
+def _safe_remove(path: str) -> None:
+    """Delete one of our own temp copies. Never touches the source .mdb."""
+    if not os.path.basename(path or "").startswith(_COPY_PREFIX):
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def invalidate_copies() -> None:
+    """Drop every cached temp copy so the next read copies the live .mdb again.
+    Called when the file may have changed without its timestamp updating."""
+    with _copy_lock:
+        for p in _mdb_copies.values():
+            _safe_remove(p)
+        _mdb_copies.clear()
+
+
+def _cleanup_leftover_copies() -> None:
+    """Remove temp copies left behind by a previous run."""
+    for p in glob.glob(os.path.join(tempfile.gettempdir(), _COPY_PREFIX + "*")):
+        _safe_remove(p)
+
+
+_cleanup_leftover_copies()
 
 
 # --------------------------------------------------------------------------- #
@@ -89,14 +132,25 @@ class ESSLDatabaseAdapter:
 
     # -- temp copy ------------------------------------------------------- #
     def _temp_copy(self) -> str:
+        """A private read-only copy of the .mdb, shared across reads and reused
+        until the file changes. Unique per copy so concurrent reads never clash."""
         if not os.path.exists(self.mdb_path):
             raise FileNotFoundError(f".mdb not found: {self.mdb_path}")
-        tmp = os.path.join(
-            tempfile.gettempdir(),
-            f"bnh_essl_{os.getpid()}_{os.path.basename(self.mdb_path)}",
-        )
-        shutil.copy2(self.mdb_path, tmp)
-        return tmp
+        st = os.stat(self.mdb_path)
+        key = (os.path.abspath(self.mdb_path), st.st_mtime_ns, st.st_size)
+        with _copy_lock:
+            cached = _mdb_copies.get(key)
+            if cached and os.path.exists(cached):
+                return cached
+            # the file changed (or first read): drop this path's old copies, make a fresh one
+            for k in [k for k in _mdb_copies if k[0] == key[0]]:
+                _safe_remove(_mdb_copies.pop(k))
+            fd, tmp = tempfile.mkstemp(prefix=_COPY_PREFIX,
+                                       suffix="_" + os.path.basename(self.mdb_path))
+            os.close(fd)
+            shutil.copy2(self.mdb_path, tmp)
+            _mdb_copies[key] = tmp
+            return tmp
 
     # -- connection test ------------------------------------------------- #
     def test_connection(self) -> dict:
@@ -220,16 +274,15 @@ class ESSLDatabaseAdapter:
         return pyodbc.connect(conn_str, autocommit=True), src
 
     def _win_list_tables(self) -> list[str]:
-        conn, src = self._win_connect()
+        conn, src = self._win_connect()      # src is a shared cached copy; don't delete it
         try:
             cur = conn.cursor()
             return [row.table_name for row in cur.tables(tableType="TABLE")]
         finally:
             conn.close()
-            _safe_remove(src)
 
     def _win_read_table(self, name: str) -> list[dict]:
-        conn, src = self._win_connect()
+        conn, src = self._win_connect()      # src is a shared cached copy; don't delete it
         try:
             cur = conn.cursor()
             cur.execute(f"SELECT * FROM [{name}]")
@@ -237,13 +290,12 @@ class ESSLDatabaseAdapter:
             return [dict(zip(cols, row)) for row in cur.fetchall()]
         finally:
             conn.close()
-            _safe_remove(src)
 
     # ================================================================== #
     # macOS / Linux backend (mdbtools)
     # ================================================================== #
     def _mdbtools_list_tables(self) -> list[str]:
-        src = self._temp_copy()
+        src = self._temp_copy()              # shared cached copy; don't delete it
         try:
             out = subprocess.run(
                 ["mdb-tables", "-1", src],
@@ -254,11 +306,9 @@ class ESSLDatabaseAdapter:
             raise RuntimeError(
                 "mdbtools is not installed. On macOS run: brew install mdbtools"
             ) from exc
-        finally:
-            _safe_remove(src)
 
     def _mdbtools_read_table(self, name: str) -> list[dict]:
-        src = self._temp_copy()
+        src = self._temp_copy()              # shared cached copy; don't delete it
         try:
             out = subprocess.run(
                 ["mdb-export", "-D", "%Y-%m-%d %H:%M:%S", src, name],
@@ -268,21 +318,12 @@ class ESSLDatabaseAdapter:
             return list(reader)
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(f"mdb-export failed for {name}: {exc.stderr}") from exc
-        finally:
-            _safe_remove(src)
 
     # -- dispatch -------------------------------------------------------- #
     def _read_table(self, name: str) -> list[dict]:
         if self.is_windows:
             return self._win_read_table(name)
         return self._mdbtools_read_table(name)
-
-
-def _safe_remove(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
 
 
 # --------------------------------------------------------------------------- #

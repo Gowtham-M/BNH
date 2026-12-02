@@ -27,6 +27,7 @@ from datetime import date, datetime
 
 from db_adapter import get_adapter
 from employee_import import read_employee_file
+from holidays_in import INDIAN_HOLIDAYS
 from excel_exporter import export_payout
 from leave_engine import balances as leave_balances, describe, resolve_entry
 from local_store import LocalStore
@@ -173,6 +174,18 @@ class Api:
             "current_month": now.month, "current_year": now.year,
         })
         return status
+
+    @_api_safe
+    def refresh_now(self):
+        """Drop the cached punch reads so the next compute re-reads the live .mdb.
+        The file's modified-time can lag while eTimeTrackLite holds it open, so the
+        UI calls this on a timer to pick up new punches without a restart."""
+        from db_adapter import invalidate_copies
+        invalidate_copies()              # force a fresh copy of the live .mdb
+        with self._logs_lock:
+            self._logs_cache.clear()
+        self._synced_key = None          # re-sync employees from eSSL on the next read
+        return {"refreshed": True}
 
     @_api_safe
     def get_mdb_stamp(self):
@@ -331,6 +344,7 @@ class Api:
         punches_by_id = self._punches(month, year)
         waivers = self.store.get_waivers()
         overrides = self._overrides_by_employee()
+        holidays = self.store.get_holiday_dates()
         prefix = f"{int(year)}-{int(month):02d}-"
         results = []
         for emp in self.store.list_employees():
@@ -344,6 +358,7 @@ class Api:
                 cfg, month, year, cutoff_day,
                 waived_dates=waivers.get(emp["employee_id"], set()),
                 overrides=overrides.get(emp["employee_id"], {}),
+                holiday_dates=holidays,
             ))
         return results, cfg
 
@@ -369,7 +384,8 @@ class Api:
         results, _ = self._compute(month, year, cutoff_day)
         for r in results:
             if r.employee_id == str(employee_id):
-                return {"employee_id": r.employee_id, "name": r.name, "rows": r.daily_rows()}
+                return {"employee_id": r.employee_id, "name": r.name,
+                        "rows": r.daily_rows(include_absent=True, descending=True)}
         return {"employee_id": str(employee_id), "name": "", "rows": []}
 
     @_api_safe
@@ -377,6 +393,32 @@ class Api:
         self._check_unlocked(str(duty_date))
         self.store.set_waiver(str(employee_id), str(duty_date), bool(waived))
         return {"employee_id": employee_id, "duty_date": duty_date, "waived": bool(waived)}
+
+    # ------------------------------------------------------------------ #
+    # Holidays (org-wide; weekly offs come from the policy)
+    # ------------------------------------------------------------------ #
+    @_api_safe
+    def list_holidays(self):
+        cfg = self.store.get_config()
+        return {"holidays": self.store.list_holidays(),
+                "weekly_off_days": cfg.get("weekly_off_days") or []}
+
+    @_api_safe
+    def set_holiday(self, iso_date, name=None, on=True):
+        iso = str(iso_date or "")
+        try:
+            date.fromisoformat(iso)
+        except ValueError:
+            raise ValueError("Pick a valid date") from None
+        self._check_unlocked(iso)
+        self.store.set_holiday(iso, name or "Holiday", bool(on))
+        return {"date": iso, "on": bool(on)}
+
+    @_api_safe
+    def seed_indian_holidays(self):
+        """Add the preset Indian national + festival holidays (2025-2027).
+        Existing dates are kept; nothing is overwritten."""
+        return self.store.add_holidays(INDIAN_HOLIDAYS)
 
     @_api_safe
     def export_payout_sheet(self, month, year, cutoff_day=None):
@@ -440,12 +482,18 @@ class Api:
         entries = self.store.list_leave_entries(emp["employee_id"])
         existing = next((e for e in entries if e["date"] == iso_date), None)
         cfg = self.store.get_config()
+        holidays = {h["date"]: h["name"] for h in self.store.list_holidays()}
+        weekly = d.weekday() in set(cfg.get("weekly_off_days") or [])
         return {
             "date": iso_date,
             "punches": [p.strftime("%H:%M:%S") for p in sorted(punches)],
             "entry": self._label(existing) if existing else None,
             "locked": self.store.is_locked(d.year, d.month),
             "balances": leave_balances(entries, d.year, d.month, cfg),
+            "holiday": iso_date in holidays or weekly,
+            "holiday_name": holidays.get(iso_date, "Weekly off" if weekly else ""),
+            "holiday_marked": iso_date in holidays,     # a stored date (not just the weekly rule)
+            "weekly_off": weekly,
         }
 
     @_api_safe
