@@ -407,7 +407,10 @@ th.grp { text-align: center; border-left: 1px solid var(--line); }
 
 /* ---------------- Employees: eSSL status ---------------- */
 .essl-cell { white-space: nowrap; }
-.exempt-cell { text-align: center; }
+.exempt-cell { text-align: center; white-space: nowrap; }
+.exempt-limit { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted, #6b7a8c); cursor: help; }
+.exempt-limit.hidden { display: none; }
+.exempt-echo b { font-weight: 600; }
 
 /* weekly-off weekday picker + holidays manager */
 .weekday-picker { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }

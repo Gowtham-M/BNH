@@ -60,7 +60,7 @@
           <thead>
             <tr><th>Employee ID</th><th>Name</th><th class="num">Salary <span class="req">*</span></th>
               <th>Bank Account</th><th class="num">PF</th><th class="num">ESI</th><th class="num">P TAX</th>
-              <th title="Exempt from the late penalty — this person is never counted late">Late exempt</th><th>eSSL</th></tr>
+              <th title="Late-exempt staff get extra time after the shift entry before they count as late (set in Policy &amp; Leaves)">Late exempt</th><th>eSSL</th></tr>
           </thead>
           <tbody id="empTableBody"></tbody>
         </table>
@@ -127,6 +127,10 @@
               <input id="t3Div" class="input input-xs" type="number" min="1" /> per day</li>
           <li>For every <input id="lateBlock" class="input input-xs" type="number" min="1" /> days late —
               ₹<input id="latePenalty" class="input input-xs" type="number" min="0" /> penalty</li>
+          <li>Late-exempt staff get <input id="lateExemptMin" class="input input-xs" type="number" min="0" step="5" /> minutes
+              after the shift entry, then count as late
+              <span class="muted-note exempt-echo">— morning after <b id="exMorning">10:25 AM</b>,
+              evening after <b id="exEvening">10:00 PM</b></span></li>
         </ol>
       </div>
 

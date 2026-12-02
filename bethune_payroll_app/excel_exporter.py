@@ -49,7 +49,8 @@ def policy_text(cfg: dict) -> str:
             f"leaves ≤{cfg['leave_tier1_max']} → ₹{cfg['leave_tier1_rate']}/day · "
             f"≤{cfg['leave_tier2_max']} → ₹{cfg['leave_tier2_rate']}/day · "
             f">{cfg['leave_tier2_max']} → salary/{cfg['leave_tier3_divisor']} per day · "
-            f"every {cfg['late_block_days']} late days → ₹{cfg['late_block_penalty']}")
+            f"every {cfg['late_block_days']} late days → ₹{cfg['late_block_penalty']} · "
+            f"late-exempt staff late only {cfg.get('late_exempt_minutes', 60)} min after entry")
 
 
 def _autofit(ws, max_width=34):

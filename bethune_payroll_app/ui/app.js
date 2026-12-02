@@ -148,6 +148,25 @@ async function loadEmployees() {
 
 const current = (e) => State.edits[e.employee_id] || e;   // edited values win
 
+// Late exemption limit: entry time + N minutes (default 60) -> "10:25 AM"
+function exemptInfo(c = State.config || {}, minsOverride) {
+  const raw = minsOverride ?? c.late_exempt_minutes;
+  const mins = Math.max(0, Number(raw === null || raw === undefined || raw === "" ? 60 : raw) || 0);
+  const at = (hhmm) => {
+    const [h, m] = String(hhmm || "").split(":").map(Number);
+    if (Number.isNaN(h)) return "?";
+    const t = (h * 60 + (m || 0) + mins) % 1440, hh = Math.floor(t / 60), mm = t % 60;
+    return `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, "0")} ${hh < 12 ? "AM" : "PM"}`;
+  };
+  const dur = mins % 60 === 0 && mins ? `${mins / 60} hr` : mins > 60 ? `${Math.floor(mins / 60)} hr ${mins % 60} min` : `${mins} min`;
+  return { mins, dur, morning: at(c.morning_entry || "09:25"), evening: at(c.evening_entry || "21:00") };
+}
+function exemptTitle() {
+  const x = exemptInfo();
+  return `Late exempt: ${x.dur} extra after the shift entry. Late only after ${x.morning} (morning) ` +
+         `or ${x.evening} (evening). Change the limit in Policy & Leaves.`;
+}
+
 function renderEmployees() {
   const q = ($("#empSearch").value || "").toLowerCase();
   const rows = State.employees.filter((e) => {
@@ -175,7 +194,8 @@ function renderEmployees() {
         <td class="num"><input class="cell-edit js-f num" data-f="pf" type="number" min="0" value="${num(c.pf)}" style="width:80px"></td>
         <td class="num"><input class="cell-edit js-f num" data-f="esi" type="number" min="0" value="${num(c.esi)}" style="width:72px"></td>
         <td class="num"><input class="cell-edit js-f num" data-f="ptax" type="number" min="0" value="${num(c.ptax)}" style="width:72px"></td>
-        <td class="exempt-cell"><label class="toggle" title="Exempt from the late penalty — this person is never counted late"><input class="js-f" data-f="late_exempt" type="checkbox" ${c.late_exempt ? "checked" : ""}><span class="slider"></span></label></td>
+        <td class="exempt-cell" title="${esc(exemptTitle())}"><label class="toggle"><input class="js-f" data-f="late_exempt" type="checkbox" ${c.late_exempt ? "checked" : ""}><span class="slider"></span></label>
+          <span class="exempt-limit ${Number(c.late_exempt) ? "" : "hidden"}">ⓘ till ${esc(exemptInfo().morning)} / ${esc(exemptInfo().evening)}</span></td>
         <td class="essl-cell">${removed
           ? `<span class="pill-cell p-red" title="No longer in eSSL. Salary and leave history are kept.">Removed</span> <button class="btn btn-sm btn-danger js-del" title="Delete from this app">Delete</button>`
           : `<span class="pill-cell p-green" title="Present in eSSL">✓ In eSSL</span>`}</td>
@@ -196,6 +216,7 @@ function renderEmployees() {
         const changed = !Object.keys(val).every(same);
         if (changed) State.edits[id] = val; else delete State.edits[id];
         tr.classList.toggle("row-dirty", changed);
+        tr.querySelector(".exempt-limit")?.classList.toggle("hidden", !val.late_exempt);
         tr.querySelector('[data-f="salary"]').classList.toggle("missing", !(Number(val.salary) > 0));
         updateEmpFooter();
       }));
@@ -458,7 +479,7 @@ $("#drawerOverlay").onclick = closeDrawer;
 /* ===================================================================== */
 const POLICY_FIELDS = {
   morningEntry: ["morning_entry", "time"], eveningEntry: ["evening_entry", "time"],
-  graceMinutes: ["grace_minutes", "num"],
+  graceMinutes: ["grace_minutes", "num"], lateExemptMin: ["late_exempt_minutes", "num"],
   t1Max: ["leave_tier1_max", "num"], t1Rate: ["leave_tier1_rate", "num"],
   t2Max: ["leave_tier2_max", "num"], t2Rate: ["leave_tier2_rate", "num"],
   t3Div: ["leave_tier3_divisor", "num"],
@@ -483,6 +504,8 @@ async function loadConfig() {
   $$("#weeklyOffDays input[type=checkbox]").forEach((cb) => { cb.checked = offs.has(Number(cb.value)); });
   $("#t2MaxEcho").textContent = c.leave_tier2_max;
   $("#policyLine").textContent = policyLine(c);
+  updateExemptEcho();
+  if (State.employees) renderEmployees();   // config may arrive after the employee list
   loadHolidays();
 }
 
@@ -505,6 +528,17 @@ $("#resetPolicyBtn").onclick = async () => {
 // rule (e) reads "> N leaves", where N is the limit typed in rule (d)
 $("#t2Max").addEventListener("input", () => { $("#t2MaxEcho").textContent = $("#t2Max").value || "?"; });
 
+// live preview of the late-exempt cut-off times while typing in the Policy tab
+function updateExemptEcho() {
+  const x = exemptInfo({ ...(State.config || {}),
+    morning_entry: $("#morningEntry").value || State.config?.morning_entry,
+    evening_entry: $("#eveningEntry").value || State.config?.evening_entry },
+    $("#lateExemptMin").value);
+  $("#exMorning").textContent = x.morning;
+  $("#exEvening").textContent = x.evening;
+}
+["#lateExemptMin", "#morningEntry", "#eveningEntry"].forEach((s) => $(s).addEventListener("input", updateExemptEcho));
+
 $("#savePolicyBtn").onclick = async () => {
   const cfg = { weekly_off_days: readWeeklyOffDays() };
   for (const [id, [key, kind]] of Object.entries(POLICY_FIELDS)) {
@@ -517,6 +551,8 @@ $("#savePolicyBtn").onclick = async () => {
   try {
     State.config = await call("save_config", cfg);
     $("#policyLine").textContent = policyLine(State.config);
+    updateExemptEcho();
+    if (State.employees) renderEmployees();   // refresh the "till 10:25 AM" hints
     $("#policySaved").textContent = "Saved ✓ " + new Date().toLocaleTimeString();
     State.payroll = null;
     await refreshStatus();

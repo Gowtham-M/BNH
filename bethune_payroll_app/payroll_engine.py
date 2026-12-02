@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
     # Late penalty
     "late_block_days": 3,        # every 3 late days ...
     "late_block_penalty": 50,    #   ... Rs 50
+    "late_exempt_minutes": 60,   # late-exempt staff: late only this long after entry
 
     # Leave quotas (EL / ML), leave year = calendar year
     "el_quota": 12,              # Earned Leave days ...
@@ -224,6 +225,12 @@ def _debounce(punches: list[datetime], minutes: int) -> list[datetime]:
     return kept
 
 
+def late_exempt_minutes(cfg: dict) -> int:
+    """Minutes after shift entry a late-exempt employee may arrive before counting late."""
+    v = cfg.get("late_exempt_minutes")
+    return max(0, int(60 if v is None or v == "" else v))
+
+
 def detect_sessions(punches: Iterable[datetime], cfg: dict) -> list[DaySession]:
     """Resolve raw punches into one session per calendar day."""
     morning_entry = _hhmm_to_minutes(cfg["morning_entry"])
@@ -348,10 +355,12 @@ def compute_employee_payroll(
         if iso in period_overrides:
             s.override = describe(period_overrides[iso])
 
-    # per-employee late exemption: a few staff never incur the late penalty
+    # per-employee late exemption: extra allowance past the shift entry time
+    # (default 60 min: morning 09:25 -> late after 10:25, evening 21:00 -> after 22:00)
     if employee.get("late_exempt"):
+        allowance = max(int(cfg.get("grace_minutes", 0) or 0), late_exempt_minutes(cfg))
         for s in sessions:
-            s.is_late = False
+            s.is_late = s.late_minutes > allowance
 
     present_days = len({s.duty_date for s in sessions})            # ATTENDANCE (raw punches)
     bio_sessions = [s for s in sessions if s.duty_date not in override_dates]
@@ -474,11 +483,24 @@ if __name__ == "__main__":
     assert rows["2026-11-02"]["status"] == "Absent (LOP)" and not rows["2026-11-02"]["is_late"]
     assert rows["2026-11-08"]["status"] == "Sick (ML)" and rows["2026-11-08"]["shift"] == "—"
 
-    # --- per-employee late exemption: no late penalty, shown On Time ---
+    # --- per-employee late exemption: on time up to 60 min after entry ---
     emp3 = {"employee_id": "5", "name": "Exempt", "salary": 30000, "late_exempt": 1}
-    pr3 = compute_employee_payroll(emp3, punches, cfg0, 11, 2026, 10)  # days 1-3 would be late
+    pr3 = compute_employee_payroll(emp3, punches, cfg0, 11, 2026, 10)  # days 1-3 at 10:00 (35 min)
     assert pr3.late_count == 0 and pr3.late_deduction == 0, pr3
     assert all(not r["is_late"] for r in pr3.daily_rows()), pr3.daily_rows()
+    # past the limit the exempt person IS late: morning 09:25 -> after 10:25, evening 21:00 -> after 22:00
+    ex = [D(10, 25, 1), D(10, 26, 2), D(10, 40, 3), D(21, 59, 4), D(22, 1, 5), D(22, 30, 6)]
+    prx = compute_employee_payroll(emp3, ex, cfg0, 11, 2026, 10)
+    lates = {r["date"][-2:] for r in prx.daily_rows() if r["is_late"]}
+    assert lates == {"02", "03", "05", "06"}, lates
+    assert prx.late_count == 4 and prx.late_deduction == 50, prx        # 4 late -> 1 block of 3
+    # the limit is a setting (days 1-3 of `punches` are 10:00 = 35 min after 09:25)
+    assert compute_employee_payroll(emp3, punches, merge_config({**cfg0, "late_exempt_minutes": 40}),
+                                    11, 2026, 10).late_count == 0
+    assert compute_employee_payroll(emp3, punches, merge_config({**cfg0, "late_exempt_minutes": 30}),
+                                    11, 2026, 10).late_count == 3
+    # a normal (not exempt) employee is still late at 10:00
+    assert compute_employee_payroll({**emp3, "late_exempt": 0}, punches, cfg0, 11, 2026, 10).late_count == 3
 
     # --- include_absent + descending: every no-punch day shows, newest first ---
     full = pr3.daily_rows(include_absent=True, descending=True)
