@@ -395,7 +395,7 @@ function renderPayroll() {
       <td class="num">${money(r.pf)}</td>
       <td class="num">${money(r.esi)}</td>
       <td class="num">${money(r.ptax)}</td>
-      <td class="num ${r.attendance_deduction ? "neg" : ""}" title="${r.leaves} leave(s) × ${money(r.leave_rate)}">${money(r.attendance_deduction)}</td>
+      <td class="num ${r.attendance_deduction ? "neg" : ""}" title="${r.leaves} leave(s), ${r.paid_leaves} paid · ${r.leaves - r.paid_leaves} × ${money(r.leave_rate)}${r.lop_days ? ` + ${r.lop_days} LOP` : ""}">${money(r.attendance_deduction)}</td>
       <td class="num ${r.late_deduction ? "neg" : ""}" title="${r.late_count} late day(s)">${money(r.late_deduction)}</td>
       <td class="num net-cell">${money(r.net_amount)}</td>
       <td class="act-col"><button class="btn btn-sm js-mark" title="Mark leave or absence">📅 Mark</button></td>
@@ -480,6 +480,7 @@ $("#drawerOverlay").onclick = closeDrawer;
 const POLICY_FIELDS = {
   morningEntry: ["morning_entry", "time"], eveningEntry: ["evening_entry", "time"],
   graceMinutes: ["grace_minutes", "num"], lateExemptMin: ["late_exempt_minutes", "num"],
+  freeLeaves: ["free_leaves", "num"],
   t1Max: ["leave_tier1_max", "num"], t1Rate: ["leave_tier1_rate", "num"],
   t2Max: ["leave_tier2_max", "num"], t2Rate: ["leave_tier2_rate", "num"],
   t3Div: ["leave_tier3_divisor", "num"],
@@ -491,7 +492,7 @@ const POLICY_FIELDS = {
 };
 
 function policyLine(c) {
-  return `Policy: leaves ≤${c.leave_tier1_max} → ₹${c.leave_tier1_rate}/day · ≤${c.leave_tier2_max} → ₹${c.leave_tier2_rate}/day · ` +
+  return `Policy: first ${c.free_leaves} leaves/month paid · then leaves ≤${c.leave_tier1_max} → ₹${c.leave_tier1_rate}/day · ≤${c.leave_tier2_max} → ₹${c.leave_tier2_rate}/day · ` +
          `more → salary ÷ ${c.leave_tier3_divisor}/day · every ${c.late_block_days} late days → ₹${c.late_block_penalty} · ` +
          `morning ${c.morning_entry}, evening ${c.evening_entry}`;
 }

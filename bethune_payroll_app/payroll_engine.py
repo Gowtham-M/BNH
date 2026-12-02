@@ -19,10 +19,12 @@ DEDUCTION POLICY (all values editable in the Policy tab)
 Leaves = working days in the period with no punch
          (minus paid weekly offs and management-waived days).
 
-  Leave deduction (one slab applies to ALL leave days in the month):
-    leaves <= 4          -> leaves x Rs 100
-    leaves 5 .. 7        -> leaves x Rs 200
-    leaves  > 7          -> leaves x (salary / 30)
+  Leave deduction (per month; the first 3 leaves are paid):
+    charged = leaves - 3 (never below 0)
+    the slab is picked by the month's TOTAL leaves and applies to every charged day:
+    leaves <= 4          -> charged x Rs 100     (4 leaves -> 1 x 100)
+    leaves 5 .. 7        -> charged x Rs 200     (6 leaves -> 3 x 200)
+    leaves  > 7          -> charged x (salary / 30)
 
   Late deduction:
     every 3 late days    -> Rs 50     i.e. floor(late_days / 3) x 50
@@ -62,7 +64,8 @@ DEFAULT_CONFIG = {
     "weekly_off_days": [6],      # weekdays that are paid weekly holidays (Mon=0 … Sun=6)
 
     # Leave deduction slabs
-    "leave_tier1_max": 4,        # up to 4 leaves ...
+    "free_leaves": 3,            # first 3 leaves a month are paid; penalty from the 4th
+    "leave_tier1_max": 4,       # up to 4 leaves ...
     "leave_tier1_rate": 100,     #   ... Rs 100 per leave day
     "leave_tier2_max": 7,        # 5 to 7 leaves ...
     "leave_tier2_rate": 200,     #   ... Rs 200 per leave day
@@ -154,6 +157,7 @@ class EmployeePayroll:
     salary: float
     present_days: int              # ATTENDANCE
     leaves: int
+    paid_leaves: int               # of those, free (first N per month)
     late_count: int
     waived_days: int
     leave_rate: float              # Rs per leave day under the slab that applied
@@ -380,8 +384,9 @@ def compute_employee_payroll(
                 leaves += 1
         d += timedelta(days=1)
 
-    rate = leave_rate(leaves, salary, cfg)
-    slab_ded = round(leaves * rate, 2)
+    paid_leaves = min(leaves, max(0, int(cfg.get("free_leaves", 0) or 0)))
+    rate = leave_rate(leaves, salary, cfg)          # slab picked by total leaves
+    slab_ded = round((leaves - paid_leaves) * rate, 2)
     lop_days = round(sum(float(e.get("lop") or 0) for e in period_overrides.values()), 2)
     lop_ded = round(lop_days * salary / float(cfg.get("lop_divisor") or 30), 2)
     att_ded = round(slab_ded + lop_ded, 2)
@@ -398,6 +403,7 @@ def compute_employee_payroll(
         salary=round(salary, 2),
         present_days=present_days,
         leaves=leaves,
+        paid_leaves=paid_leaves,
         late_count=late_count,
         waived_days=waived_absent,
         leave_rate=round(rate, 2),
@@ -464,10 +470,24 @@ if __name__ == "__main__":
     emp = {"employee_id": "53", "name": "Test", "salary": 30000, "pf": 1800, "esi": 0, "ptax": 200}
     punches = [D(10, 0, d) for d in (1, 2, 3)] + [D(9, 0, d) for d in (4, 5, 6)]
     pr = compute_employee_payroll(emp, punches, cfg0, 11, 2026, 10)
-    # present 6 -> leaves = days 7,8,9,10 = 4 -> 4 x 100 = 400 ; 3 lates -> 50
-    assert pr.leaves == 4 and pr.attendance_deduction == 400, pr
+    # present 6 -> leaves = days 7,8,9,10 = 4 -> first 3 paid -> 1 x 100 = 100 ; 3 lates -> 50
+    assert pr.leaves == 4 and pr.paid_leaves == 3 and pr.attendance_deduction == 100, pr
     assert pr.late_count == 3 and pr.late_deduction == 50, pr
-    assert pr.net_amount == 30000 - 1800 - 200 - 400 - 50, pr          # 27550
+    assert pr.net_amount == 30000 - 1800 - 200 - 100 - 50, pr          # 27850
+
+    # first 3 leaves paid, penalty from the 4th (slab picked by total leaves)
+    def leave_ded(n_leaves, salary=30000):
+        # 14 days elapsed, no weekly offs -> leaves = 14 - present
+        ps = [D(8, 0, d) for d in range(1, 14 - n_leaves + 1)]
+        return compute_employee_payroll({"employee_id": "x", "salary": salary}, ps, cfg0,
+                                        11, 2026, 14).leave_slab_deduction
+    assert leave_ded(3) == 0          # 3 leaves  -> all paid
+    assert leave_ded(4) == 100        # 4 leaves  -> 1 x 100
+    assert leave_ded(5) == 400        # 5 leaves  -> 2 x 200
+    assert leave_ded(7) == 800        # 7 leaves  -> 4 x 200
+    assert leave_ded(8) == 5000       # 8 leaves  -> 5 x 30000/30
+    # the arithmetic tests below were written without free leaves
+    cfg0 = merge_config({"weekly_off_days": [], "free_leaves": 0})
     # --- admin overrides: priority + no double penalty ---
     # punches days 1-6, days 1-3 late; admin: day 2 Absent (punched!), day 8 Sick (no punch)
     ov = {"2026-11-02": {"date": "2026-11-02", "status": "absent", "lop": 1.0, "charge": "LOP"},

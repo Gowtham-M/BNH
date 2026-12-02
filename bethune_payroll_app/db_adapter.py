@@ -26,6 +26,7 @@ import io
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -262,16 +263,38 @@ class ESSLDatabaseAdapter:
     # ================================================================== #
     # Windows backend (pyodbc)
     # ================================================================== #
-    def _win_connect(self):
+    # Access ODBC drivers, best first. The second one ships with 32-bit Windows
+    # (Jet) and is only visible to a 32-bit exe.
+    ACCESS_DRIVERS = ("Microsoft Access Driver (*.mdb, *.accdb)",
+                      "Microsoft Access Driver (*.mdb)")
+
+    @classmethod
+    def _win_driver(cls) -> str:
         import pyodbc  # imported lazily so macOS dev doesn't need it
+        installed = pyodbc.drivers()
+        for name in cls.ACCESS_DRIVERS:
+            if name in installed:
+                return name
+        bits = struct.calcsize("P") * 8
+        raise RuntimeError(
+            f"No Microsoft Access ODBC driver found for this {bits}-bit app. "
+            f"Install the Microsoft Access Database Engine 2016 Redistributable "
+            f"({'AccessDatabaseEngine_X64.exe' if bits == 64 else 'AccessDatabaseEngine.exe'}, "
+            f"the {bits}-bit one), then restart the app. "
+            f"Drivers found: {', '.join(installed) or 'none'}.")
+
+    def _win_connect(self):
+        import pyodbc
+        driver = self._win_driver()          # check before making the big copy
         src = self._temp_copy()
-        conn_str = (
-            r"DRIVER={Microsoft Access Driver (*.mdb, *.accdb)};"
-            rf"DBQ={src};"
-        )
+        conn_str = rf"DRIVER={{{driver}}};DBQ={src};"
         if self.password:
             conn_str += rf"PWD={self.password};"
-        return pyodbc.connect(conn_str, autocommit=True), src
+        try:
+            return pyodbc.connect(conn_str, autocommit=True), src
+        except Exception:
+            _safe_remove(src)                # don't leave the copy in %TEMP%
+            raise
 
     def _win_list_tables(self) -> list[str]:
         conn, src = self._win_connect()      # src is a shared cached copy; don't delete it
